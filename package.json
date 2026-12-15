@@ -3,6 +3,13 @@
   "version": "0.1.0",
   "private": true,
   "packageManager": "pnpm@12.3.4",
+  "pnpm": {
+    "supportedArchitectures": {
+      "os": ["darwin", "linux"],
+      "cpu": ["arm64", "x64"],
+      "libc": ["glibc", "musl"]
+    }
+  },
   "scripts": {
     "dev": "next dev",
     "build": "next build",
