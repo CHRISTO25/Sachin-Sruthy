@@ -820,14 +820,17 @@ var __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$lucide$2d$re
 ;
 /*
   BACKGROUND PHOTOS: put these in /public (JPG, about 1920px wide, under 400 KB each)
-    image1.jpg  hero          golden-hour beach, calm sea, wide shot
-    image2.jpg  blessings     soft sunrise over water, lots of empty sky
-    image3.jpg  countdown     turquoise shallow water / aerial shoreline
-    image4.jpg  ceremony      palm-fringed beach or sunset horizon
-    image5.jpg  families      warm sand, dunes or sea-grass, soft light
-    image6.jpg  venue         coastline with boats or lagoon
-    image7.jpg  footer        dusk or night beach
+    image1.jpg hero · image2.jpg blessings · image3.jpg countdown · image4.jpg ceremony
+    image5.jpg families · image6.jpg venue · image7.jpg footer
   Every section has a gradient fallback, so the page still works if a file is missing.
+
+  PERFORMANCE DESIGN (why this version is smooth)
+  - One engine loop drives scroll progress, parallax, music energy and day-to-dusk grading.
+    It writes straight to the DOM, so React never re-renders while you scroll.
+  - Interactive state lives in small leaf components, so a blessing change or a tap never re-renders the page.
+  - The tour uses its own eased scroller. CSS smooth-scroll is off, because it fights scripted scrolling.
+  - Shaders render at reduced resolution and adapt to the device's frame rate. Offscreen effects pause.
+  - Heavy effects (backdrop blur, rays, caustics, grain) switch off automatically on weak devices.
 */ const WEDDING = new Date("2027-01-18T11:00:00+05:30").getTime();
 const VENUE = "St. Mary's Metropolitan Church, Changanacherry, Kerala";
 const MAP_Q = encodeURIComponent("St. Mary's Metropolitan Church Changanacherry");
@@ -892,50 +895,149 @@ const FAMILIES = [
         siblings: "Brothers: Saiju Abraham and Sooraj Abraham"
     }
 ];
-/* shared live values, written by the engine loop in WeddingCard and read by the shader canvases */ const live = {
-    energy: 0
+/* ---------- shared runtime state (module level, so nothing re-renders) ---------- */ const perf = {
+    low: false
 };
-/* ---------- WebGL: shared shader plumbing ---------- */ const VERT = "attribute vec2 a;void main(){gl_Position=vec4(a,0.,1.);}";
+const live = {
+    energy: 0,
+    beat: 0
+};
+const layers = new Set(); // parallax photo layers, moved by the engine
+const beatEls = new Set(); // elements that glow with the music
+const graph = {
+    ctx: null,
+    an: null
+}; // Web Audio analyser
+const Fx = /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["createContext"])(false); // true once the page's heavy effects may start
+const useIso = ("TURBOPACK compile-time falsy", 0) ? "TURBOPACK unreachable" : __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["useEffect"];
+const reducedMotion = ()=>("TURBOPACK compile-time value", "undefined") !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+function initAudio(el) {
+    try {
+        if (graph.an || !el) return;
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return;
+        const ctx = new AC();
+        const src = ctx.createMediaElementSource(el);
+        const an = ctx.createAnalyser();
+        an.fftSize = 128;
+        an.smoothingTimeConstant = 0.8;
+        src.connect(an);
+        an.connect(ctx.destination);
+        graph.ctx = ctx;
+        graph.an = an;
+        ctx.resume?.();
+    } catch  {}
+}
+/* ---------- eased scroller and guided tour ---------- */ let tween = null;
+let tourRun = 0;
+const sleep = (ms)=>new Promise((r)=>setTimeout(r, ms));
+const cancelTween = ()=>{
+    tween?.cancel();
+    tween = null;
+};
+function scrollToY(y, duration = 1500) {
+    return new Promise((resolve)=>{
+        cancelTween();
+        const from = window.scrollY;
+        const dist = y - from;
+        if (Math.abs(dist) < 2 || reducedMotion()) {
+            window.scrollTo({
+                top: y,
+                left: 0,
+                behavior: "instant"
+            });
+            return resolve(true);
+        }
+        const t0 = performance.now();
+        const ease = (t)=>t < 0.5 ? 8 * t * t * t * t : 1 - Math.pow(-2 * t + 2, 4) / 2;
+        let id = 0;
+        const step = (now)=>{
+            const k = Math.min(1, (now - t0) / duration);
+            window.scrollTo({
+                top: from + dist * ease(k),
+                left: 0,
+                behavior: "instant"
+            });
+            if (k < 1) id = requestAnimationFrame(step);
+            else {
+                tween = null;
+                resolve(true);
+            }
+        };
+        tween = {
+            cancel: ()=>{
+                cancelAnimationFrame(id);
+                resolve(false);
+            }
+        };
+        id = requestAnimationFrame(step);
+    });
+}
+const sectionY = (id)=>{
+    const el = document.getElementById(id);
+    return el ? el.getBoundingClientRect().top + window.scrollY : null;
+};
+function stopTour() {
+    tourRun++;
+    cancelTween();
+    window.dispatchEvent(new Event("tour-stop"));
+}
+function goTo(id, duration = 1400) {
+    const y = sectionY(id);
+    if (y == null) return;
+    stopTour();
+    scrollToY(y, duration);
+}
+async function runTour() {
+    const id = ++tourRun;
+    window.dispatchEvent(new Event("tour-start"));
+    for (const [sid] of SECTIONS){
+        if (id !== tourRun) return;
+        const y = sectionY(sid);
+        if (y == null) continue;
+        const dist = Math.abs(y - window.scrollY);
+        const ok = await scrollToY(y, Math.min(2800, 1200 + dist / window.innerHeight * 450));
+        if (!ok || id !== tourRun) return;
+        await sleep(2800);
+    }
+    if (id === tourRun) window.dispatchEvent(new Event("tour-stop"));
+}
+/* ---------- WebGL shaders (3-octave noise, cheap hash, no sine) ---------- */ const VERT = "attribute vec2 a;void main(){gl_Position=vec4(a,0.,1.);}";
 const HEAD = `#ifdef GL_FRAGMENT_PRECISION_HIGH
 precision highp float;
 #else
 precision mediump float;
 #endif
 uniform vec2 r;uniform float t;uniform float e;uniform vec4 p;
-float h(vec2 u){return fract(sin(dot(u,vec2(127.1,311.7)))*43758.5453);}
+float h(vec2 q){q=fract(q*vec2(.3183,.3678));q+=dot(q,q.yx+19.19);return fract(q.x*q.y*95.4337);}
 float nz(vec2 u){vec2 i=floor(u),f=fract(u);f=f*f*(3.-2.*f);
   return mix(mix(h(i),h(i+vec2(1.,0.)),f.x),mix(h(i+vec2(0.,1.)),h(i+vec2(1.,1.)),f.x),f.y);}
-float fbm(vec2 u){float s=0.,a=.5;for(int i=0;i<4;i++){s+=a*nz(u);u*=2.03;a*=.5;}return s;}
+float fbm(vec2 u){float s=0.,a=.5;for(int i=0;i<3;i++){s+=a*nz(u);u*=2.03;a*=.5;}return s;}
 `;
-/* shoreline: water washes in and out, lace foam, wet sand, sun glitter that reacts to the music */ const OCEAN = HEAD + `
+/* shoreline: water washes in and out, lace foam, wet sand, sun glitter that reacts to music and scroll speed */ const OCEAN = HEAD + `
 void main(){
   vec2 uv=gl_FragCoord.xy/r;float asp=r.x/r.y;
   float phase=sin(t*.16*6.2831)*.5+.5;
-  float edge=.16+.36*phase+(fbm(vec2(uv.x*asp*3.,t*.2))-.5)*.12+e*.03;
+  float edge=.16+.36*phase+(nz(vec2(uv.x*asp*3.,t*.2))-.5)*.14+e*.03;
   float dist=uv.y-edge;
   float water=smoothstep(0.,.012,dist);
   vec2 q=vec2(uv.x*asp*4.,uv.y*6.);
-  vec2 fl=vec2(t*.15,-t*.3);
-  float n=fbm(q+fl);
-  float nx=fbm(q+fl+vec2(.03,0.)),ny=fbm(q+fl+vec2(0.,.03));
+  float n=fbm(q+vec2(t*.15,-t*.3));
   float n2=fbm(q*2.+vec2(-t*.2,t*.25));
-  vec3 shallow=vec3(.38,.82,.8),deep=vec3(.02,.34,.43);
-  vec3 col=mix(shallow,deep,smoothstep(0.,.7,dist))+(n-.5)*.2;
-  col+=(n-nx)*5.+(n-ny)*3.;
+  vec3 col=mix(vec3(.38,.82,.8),vec3(.02,.34,.43),smoothstep(0.,.7,dist))+(n-.5)*.2+(n2-n)*.3;
   col=mix(col,vec3(1.,.88,.7),(1.-smoothstep(0.,.3,dist))*.22);
-  float spk=pow(smoothstep(.62,.95,n*n2*2.3),3.);
+  float spk=pow(smoothstep(.5,.85,n*n2*2.6),3.);
   float sx=exp(-pow((uv.x-.5)*asp*2.2,2.));
   col+=vec3(1.,.93,.72)*spk*sx*(1.5+e*2.5);
   float aw=water*mix(.55,.85,smoothstep(0.,.7,dist));
-  float foam=smoothstep(0.,.04,dist)*(1.-smoothstep(.03,.1,dist))*smoothstep(.35,.65,fbm(q*3.5+t*.4)+.2);
+  float foam=smoothstep(0.,.04,dist)*(1.-smoothstep(.03,.1,dist))*smoothstep(.3,.6,fbm(q*3.5+t*.4)+.2);
   float wet=smoothstep(.0,-.02,dist)*(1.-smoothstep(-.02,-.16,dist))*.28;
   vec2 dv=(uv-p.xy)*vec2(asp,1.);float age=t-p.z;
   float rip=smoothstep(.012,0.,abs(length(dv)-age*.2))*max(0.,1.-age/2.5)*.7;
   vec3 rgb=col*aw+vec3(1.)*foam*.9+vec3(.1,.08,.05)*wet+vec3(1.)*rip;
-  float al=min(1.,aw+foam*.9+wet+rip);
-  gl_FragColor=vec4(rgb,al);
+  gl_FragColor=vec4(rgb,min(1.,aw+foam*.9+wet+rip));
 }`;
-/* underwater light: ridged-noise caustics, drawn additively over a photo */ const CAUSTICS = HEAD + `
+/* underwater light: ridged-noise caustics */ const CAUSTICS = HEAD + `
 void main(){
   vec2 uv=gl_FragCoord.xy/r;float asp=r.x/r.y;
   vec2 q=vec2(uv.x*asp,uv.y)*3.;
@@ -945,14 +1047,18 @@ void main(){
   float c=(pow(a,7.)+pow(b,9.)*.8)*(.55+e*.9);
   gl_FragColor=vec4(vec3(.75,1.,.95)*c,c*.9);
 }`;
-function ShaderCanvas({ frag, className = "", style, interactive = false, dprMax = 1.5 }) {
+/* renders at a fraction of CSS size (water is soft), adapts to frame rate, pauses offscreen */ function ShaderCanvas({ frag, className = "", style, interactive = false, scale = 0.7, fps = 60, heavy = false }) {
     const ref = (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["useRef"])(null);
     const [failed, setFailed] = (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["useState"])(false);
     (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["useEffect"])(()=>{
         const canvas = ref.current;
+        if (heavy && perf.low) return setFailed(true);
         const gl = canvas.getContext("webgl", {
             premultipliedAlpha: true,
-            antialias: false
+            antialias: false,
+            alpha: true,
+            depth: false,
+            stencil: false
         });
         if (!gl) return setFailed(true);
         const mk = (type, src)=>{
@@ -985,29 +1091,60 @@ function ShaderCanvas({ frag, className = "", style, interactive = false, dprMax
         gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
         const U = (n)=>gl.getUniformLocation(prog, n);
         const uR = U("r"), uT = U("t"), uE = U("e"), uP = U("p");
-        const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        const still = reducedMotion();
+        const base = perf.low ? Math.min(scale, 0.45) : scale;
+        const minDt = 1000 / fps;
         const t0 = performance.now();
-        let raf = 0, visible = true, ripple = [
+        let sc = base, raf = 0, visible = true, dead = false, last = 0, acc = 0, n = 0, ripple = [
             0,
             0,
             -100
         ];
         const resize = ()=>{
-            const dpr = Math.min(window.devicePixelRatio || 1, dprMax);
-            canvas.width = Math.max(1, canvas.offsetWidth * dpr);
-            canvas.height = Math.max(1, canvas.offsetHeight * dpr);
-            gl.viewport(0, 0, canvas.width, canvas.height);
+            const w = Math.max(2, Math.round(canvas.clientWidth * sc));
+            const h = Math.max(2, Math.round(canvas.clientHeight * sc));
+            if (canvas.width !== w || canvas.height !== h) {
+                canvas.width = w;
+                canvas.height = h;
+                gl.viewport(0, 0, w, h);
+            }
         };
-        const draw = ()=>{
-            const t = (performance.now() - t0) / 1000;
+        const draw = (now)=>{
+            raf = 0;
+            if (dead || !visible) return;
+            if (now - last < minDt - 1) {
+                raf = requestAnimationFrame(draw);
+                return;
+            }
+            const dt = now - last;
+            last = now;
+            if (heavy && perf.low) {
+                canvas.style.display = "none";
+                return;
+            }
+            if (dt < 200) {
+                acc += dt;
+                if (++n >= 40) {
+                    const avg = acc / n;
+                    acc = 0;
+                    n = 0;
+                    if (avg > Math.max(24, minDt * 1.5) && sc > 0.3) {
+                        sc = Math.max(0.3, sc * 0.8);
+                        resize();
+                    } else if (avg < 14 && sc < base) {
+                        sc = Math.min(base, sc * 1.12);
+                        resize();
+                    }
+                }
+            }
             gl.uniform2f(uR, canvas.width, canvas.height);
-            gl.uniform1f(uT, t);
+            gl.uniform1f(uT, (now - t0) / 1000);
             gl.uniform1f(uE, live.energy);
             gl.uniform4f(uP, ripple[0], ripple[1], ripple[2], 0);
             gl.clearColor(0, 0, 0, 0);
             gl.clear(gl.COLOR_BUFFER_BIT);
             gl.drawArrays(gl.TRIANGLES, 0, 3);
-            if (!still && visible) raf = requestAnimationFrame(draw);
+            if ("TURBOPACK compile-time truthy", 1) raf = requestAnimationFrame(draw);
         };
         const touch = (ev)=>{
             const b = canvas.getBoundingClientRect();
@@ -1021,27 +1158,44 @@ function ShaderCanvas({ frag, className = "", style, interactive = false, dprMax
         const io = new IntersectionObserver(([en])=>{
             visible = en.isIntersecting;
             cancelAnimationFrame(raf);
-            if (visible) raf = requestAnimationFrame(draw);
+            raf = 0;
+            if (visible) {
+                last = performance.now();
+                raf = requestAnimationFrame(draw);
+            }
+        }, {
+            rootMargin: "120px"
         });
+        const ro = new ResizeObserver(resize);
+        const lost = (ev)=>{
+            ev.preventDefault();
+            dead = true;
+            setFailed(true);
+        };
         resize();
+        ro.observe(canvas);
         io.observe(canvas);
-        raf = requestAnimationFrame(draw);
-        window.addEventListener("resize", resize);
+        canvas.addEventListener("webglcontextlost", lost);
         if (interactive) {
             canvas.addEventListener("pointerdown", touch);
             canvas.addEventListener("pointermove", touch);
         }
         return ()=>{
+            dead = true;
             cancelAnimationFrame(raf);
             io.disconnect();
-            window.removeEventListener("resize", resize);
+            ro.disconnect();
+            canvas.removeEventListener("webglcontextlost", lost);
             canvas.removeEventListener("pointerdown", touch);
             canvas.removeEventListener("pointermove", touch);
+            gl.getExtension("WEBGL_lose_context")?.loseContext();
         };
     }, [
         frag,
         interactive,
-        dprMax
+        scale,
+        fps,
+        heavy
     ]);
     return /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("canvas", {
         ref: ref,
@@ -1050,18 +1204,34 @@ function ShaderCanvas({ frag, className = "", style, interactive = false, dprMax
         className: `${className} ${failed ? "hidden" : ""}`
     }, void 0, false, {
         fileName: "[project]/components/wedding-card.jsx",
-        lineNumber: 183,
+        lineNumber: 293,
         columnNumber: 10
     }, this);
 }
-/* ---------- floating dust lit by the sun (or twinkling stars at night) ---------- */ function Motes({ variant = "dust", count = 46 }) {
+/* ---------- sunlit dust (or twinkling stars): one cached sprite, drawn at 30 fps ---------- */ let sprite = null;
+const getSprite = ()=>{
+    if (sprite) return sprite;
+    const c = document.createElement("canvas");
+    c.width = c.height = 64;
+    const x = c.getContext("2d");
+    const g = x.createRadialGradient(32, 32, 0, 32, 32, 32);
+    g.addColorStop(0, "rgba(255,244,214,1)");
+    g.addColorStop(0.4, "rgba(255,244,214,.35)");
+    g.addColorStop(1, "rgba(255,244,214,0)");
+    x.fillStyle = g;
+    x.fillRect(0, 0, 64, 64);
+    return sprite = c;
+};
+function Motes({ variant = "dust", count = 46 }) {
     const ref = (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["useRef"])(null);
     (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["useEffect"])(()=>{
         const c = ref.current;
         const ctx = c.getContext("2d");
-        const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        const sp = getSprite();
+        const still = reducedMotion();
+        const n = perf.low ? Math.round(count * 0.5) : count;
         const P = Array.from({
-            length: count
+            length: n
         }, ()=>({
                 x: Math.random(),
                 y: Math.random(),
@@ -1072,12 +1242,17 @@ function ShaderCanvas({ frag, className = "", style, interactive = false, dprMax
             }));
         let raf = 0, visible = true, last = performance.now(), W = 0, H = 0;
         const resize = ()=>{
-            const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
-            W = c.width = c.offsetWidth * dpr;
-            H = c.height = c.offsetHeight * dpr;
+            W = c.width = c.clientWidth;
+            H = c.height = c.clientHeight;
         };
         const draw = (now)=>{
-            const dt = Math.min(0.05, (now - last) / 1000);
+            raf = 0;
+            if (!visible) return;
+            if (now - last < 32 && !still) {
+                raf = requestAnimationFrame(draw);
+                return;
+            }
+            const dt = Math.min(0.1, (now - last) / 1000);
             last = now;
             const t = now / 1000;
             ctx.clearRect(0, 0, W, H);
@@ -1086,7 +1261,7 @@ function ShaderCanvas({ frag, className = "", style, interactive = false, dprMax
                 let a, rad;
                 if (variant === "stars") {
                     a = 0.25 + 0.75 * Math.abs(Math.sin(t * p.s * 0.8 + p.ph));
-                    rad = (0.5 + p.z * 1.1) * (W / 900 + 0.6);
+                    rad = (0.5 + p.z * 1.1) * (W / 900 + 0.6) * 2;
                 } else {
                     p.x += dt * (0.012 + 0.02 * p.z) * (1 + 0.6 * Math.sin(t * 0.3 + p.ph));
                     p.y += dt * (-0.004 + Math.sin(t * 0.5 + p.ph) * 0.006);
@@ -1094,35 +1269,30 @@ function ShaderCanvas({ frag, className = "", style, interactive = false, dprMax
                     if (p.y < -0.05) p.y = 1.05;
                     if (p.y > 1.05) p.y = -0.05;
                     a = (0.12 + 0.38 * p.z) * (0.6 + 0.4 * Math.sin(t * 1.2 + p.ph));
-                    rad = p.r * (0.6 + p.z) * (W / 900 + 0.6);
+                    rad = p.r * (0.6 + p.z) * (W / 900 + 0.6) * 2;
                 }
-                const x = p.x * W, y = p.y * H;
-                const g = ctx.createRadialGradient(x, y, 0, x, y, rad * 2);
-                g.addColorStop(0, `rgba(255,244,214,${a})`);
-                g.addColorStop(1, "rgba(255,244,214,0)");
-                ctx.fillStyle = g;
-                ctx.beginPath();
-                ctx.arc(x, y, rad * 2, 0, 6.2832);
-                ctx.fill();
+                ctx.globalAlpha = Math.min(1, a * 1.4);
+                ctx.drawImage(sp, p.x * W - rad, p.y * H - rad, rad * 2, rad * 2);
             }
-            if (!still && visible) raf = requestAnimationFrame(draw);
+            if ("TURBOPACK compile-time truthy", 1) raf = requestAnimationFrame(draw);
         };
         const io = new IntersectionObserver(([en])=>{
             visible = en.isIntersecting;
             cancelAnimationFrame(raf);
+            raf = 0;
             if (visible) {
                 last = performance.now();
                 raf = requestAnimationFrame(draw);
             }
         });
+        const ro = new ResizeObserver(resize);
         resize();
+        ro.observe(c);
         io.observe(c);
-        raf = requestAnimationFrame(draw);
-        window.addEventListener("resize", resize);
         return ()=>{
             cancelAnimationFrame(raf);
             io.disconnect();
-            window.removeEventListener("resize", resize);
+            ro.disconnect();
         };
     }, [
         variant,
@@ -1137,39 +1307,43 @@ function ShaderCanvas({ frag, className = "", style, interactive = false, dprMax
         }
     }, void 0, false, {
         fileName: "[project]/components/wedding-card.jsx",
-        lineNumber: 248,
+        lineNumber: 365,
         columnNumber: 10
     }, this);
 }
-/* ---------- photo background: scroll depth + pointer/gyro parallax, readable tint, gradient fallback ---------- */ function Bg({ src, tone, fallback, zoom = false }) {
+/* ---------- soft light rays (no filters, transform-only motion) ---------- */ function Rays() {
+    const ref = (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["useRef"])(null);
+    (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["useEffect"])(()=>{
+        const el = ref.current;
+        beatEls.add(el);
+        return ()=>beatEls.delete(el);
+    }, []);
+    return /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("div", {
+        ref: ref,
+        "aria-hidden": true,
+        className: "rays fx",
+        style: {
+            zIndex: -5
+        }
+    }, void 0, false, {
+        fileName: "[project]/components/wedding-card.jsx",
+        lineNumber: 376,
+        columnNumber: 10
+    }, this);
+}
+/* ---------- photo background: registers with the engine, which moves it ---------- */ function Bg({ src, tone, fallback, zoom = false, eager = false }) {
     const wrap = (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["useRef"])(null);
     const layer = (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["useRef"])(null);
     (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["useEffect"])(()=>{
-        if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-        let raf = 0;
-        const update = ()=>{
-            raf = 0;
-            const host = wrap.current?.parentElement;
-            if (!host || !layer.current) return;
-            const b = host.getBoundingClientRect();
-            if (b.bottom < -100 || b.top > window.innerHeight + 100) return;
-            const k = (b.top + b.height / 2 - window.innerHeight / 2) / window.innerHeight;
-            const dx = zoom ? 22 : 10, dy = zoom ? 12 : 6;
-            layer.current.style.transform = `translate3d(calc(var(--mx,0)*-${dx}px),calc(${(k * -48).toFixed(1)}px + var(--my,0)*-${dy}px),0) scale(1.14)`;
+        const L = {
+            el: layer.current,
+            host: wrap.current.parentElement,
+            zoom,
+            top: 0,
+            h: 0
         };
-        const onScroll = ()=>{
-            if (!raf) raf = requestAnimationFrame(update);
-        };
-        update();
-        window.addEventListener("scroll", onScroll, {
-            passive: true
-        });
-        window.addEventListener("resize", onScroll);
-        return ()=>{
-            cancelAnimationFrame(raf);
-            window.removeEventListener("scroll", onScroll);
-            window.removeEventListener("resize", onScroll);
-        };
+        layers.add(L);
+        return ()=>layers.delete(L);
     }, [
         zoom
     ]);
@@ -1190,18 +1364,19 @@ function ShaderCanvas({ frag, className = "", style, interactive = false, dprMax
                 children: /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("img", {
                     src: src,
                     alt: "",
-                    loading: "lazy",
+                    loading: eager ? "eager" : "lazy",
+                    fetchPriority: eager ? "high" : "auto",
                     decoding: "async",
                     className: `w-full h-full object-cover ${zoom ? "kenburns" : ""}`,
                     onError: (e)=>e.currentTarget.style.display = "none"
                 }, void 0, false, {
                     fileName: "[project]/components/wedding-card.jsx",
-                    lineNumber: 281,
+                    lineNumber: 391,
                     columnNumber: 9
                 }, this)
             }, void 0, false, {
                 fileName: "[project]/components/wedding-card.jsx",
-                lineNumber: 280,
+                lineNumber: 390,
                 columnNumber: 7
             }, this),
             /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("div", {
@@ -1211,74 +1386,83 @@ function ShaderCanvas({ frag, className = "", style, interactive = false, dprMax
                 }
             }, void 0, false, {
                 fileName: "[project]/components/wedding-card.jsx",
-                lineNumber: 290,
+                lineNumber: 401,
                 columnNumber: 7
             }, this)
         ]
     }, void 0, true, {
         fileName: "[project]/components/wedding-card.jsx",
-        lineNumber: 279,
+        lineNumber: 389,
         columnNumber: 5
     }, this);
 }
-function Section({ id, img, tone, fallback, zoom, motes, rays, caustics, className = "", children }) {
+function Section({ id, img, tone, fallback, zoom, eager, motes, rays, caustics, className = "", children }) {
+    const fx = (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["useContext"])(Fx);
+    const ref = (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["useRef"])(null);
+    /* pause every animation in a section while it is offscreen */ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["useEffect"])(()=>{
+        const el = ref.current;
+        const io = new IntersectionObserver(([en])=>el.toggleAttribute("data-off", !en.isIntersecting), {
+            rootMargin: "150px"
+        });
+        io.observe(el);
+        return ()=>io.disconnect();
+    }, []);
     return /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("section", {
+        ref: ref,
         id: id,
-        className: `relative isolate overflow-hidden ${className}`,
+        className: `sec relative isolate overflow-hidden ${className}`,
         children: [
             /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(Bg, {
                 src: img,
                 tone: tone,
                 fallback: fallback,
-                zoom: zoom
+                zoom: zoom,
+                eager: eager
             }, void 0, false, {
                 fileName: "[project]/components/wedding-card.jsx",
-                lineNumber: 298,
+                lineNumber: 418,
                 columnNumber: 7
             }, this),
-            caustics && /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(ShaderCanvas, {
+            fx && caustics && /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(ShaderCanvas, {
                 frag: CAUSTICS,
-                dprMax: 1,
-                className: "absolute inset-0 w-full h-full pointer-events-none mix-blend-screen opacity-70",
+                heavy: true,
+                scale: 0.4,
+                fps: 30,
+                className: "fx absolute inset-0 w-full h-full pointer-events-none opacity-70",
                 style: {
                     zIndex: -6
                 }
             }, void 0, false, {
                 fileName: "[project]/components/wedding-card.jsx",
-                lineNumber: 300,
+                lineNumber: 420,
                 columnNumber: 9
             }, this),
-            rays && /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("div", {
-                "aria-hidden": true,
-                className: "rays",
-                style: {
-                    zIndex: -5
-                }
-            }, void 0, false, {
+            fx && rays && /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(Rays, {}, void 0, false, {
                 fileName: "[project]/components/wedding-card.jsx",
-                lineNumber: 302,
-                columnNumber: 16
+                lineNumber: 422,
+                columnNumber: 22
             }, this),
-            motes && /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(Motes, {
+            fx && motes && /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(Motes, {
                 variant: motes,
                 count: motes === "stars" ? 90 : 46
             }, void 0, false, {
                 fileName: "[project]/components/wedding-card.jsx",
-                lineNumber: 303,
-                columnNumber: 17
+                lineNumber: 423,
+                columnNumber: 23
             }, this),
             children
         ]
     }, void 0, true, {
         fileName: "[project]/components/wedding-card.jsx",
-        lineNumber: 297,
+        lineNumber: 417,
         columnNumber: 5
     }, this);
 }
 /* ---------- seal: monogram writes itself, venue coordinates type out ---------- */ function Coordinates({ className = "" }) {
     const [text, setText] = (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["useState"])("");
     (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["useEffect"])(()=>{
-        if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return setText(COORDS);
+        if (reducedMotion()) //TURBOPACK unreachable
+        ;
         let i = 0;
         const id = setInterval(()=>{
             i += 1;
@@ -1288,7 +1472,7 @@ function Section({ id, img, tone, fallback, zoom, motes, rays, caustics, classNa
         return ()=>clearInterval(id);
     }, []);
     return /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("div", {
-        className: `glass rounded-3xl px-7 pt-3 pb-4 flex flex-col items-center ${className}`,
+        className: `glass glass-b rounded-3xl px-7 pt-3 pb-4 flex flex-col items-center ${className}`,
         children: [
             /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("svg", {
                 viewBox: "0 0 220 64",
@@ -1304,12 +1488,12 @@ function Section({ id, img, tone, fallback, zoom, motes, rays, caustics, classNa
                     children: "S & S"
                 }, void 0, false, {
                     fileName: "[project]/components/wedding-card.jsx",
-                    lineNumber: 325,
+                    lineNumber: 445,
                     columnNumber: 9
                 }, this)
             }, void 0, false, {
                 fileName: "[project]/components/wedding-card.jsx",
-                lineNumber: 324,
+                lineNumber: 444,
                 columnNumber: 7
             }, this),
             /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("p", {
@@ -1322,37 +1506,37 @@ function Section({ id, img, tone, fallback, zoom, motes, rays, caustics, classNa
                                 className: "absolute inline-flex h-full w-full rounded-full bg-[#9ADBD6] opacity-75 animate-ping"
                             }, void 0, false, {
                                 fileName: "[project]/components/wedding-card.jsx",
-                                lineNumber: 329,
+                                lineNumber: 449,
                                 columnNumber: 11
                             }, this),
                             /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("span", {
                                 className: "relative inline-flex h-2 w-2 rounded-full bg-[#9ADBD6]"
                             }, void 0, false, {
                                 fileName: "[project]/components/wedding-card.jsx",
-                                lineNumber: 330,
+                                lineNumber: 450,
                                 columnNumber: 11
                             }, this)
                         ]
                     }, void 0, true, {
                         fileName: "[project]/components/wedding-card.jsx",
-                        lineNumber: 328,
+                        lineNumber: 448,
                         columnNumber: 9
                     }, this),
                     text
                 ]
             }, void 0, true, {
                 fileName: "[project]/components/wedding-card.jsx",
-                lineNumber: 327,
+                lineNumber: 447,
                 columnNumber: 7
             }, this)
         ]
     }, void 0, true, {
         fileName: "[project]/components/wedding-card.jsx",
-        lineNumber: 323,
+        lineNumber: 443,
         columnNumber: 5
     }, this);
 }
-/* ---------- reveal on scroll ---------- */ function Reveal({ children, className = "", delay = 0 }) {
+/* ---------- reveal on scroll (opacity and transform only) ---------- */ function Reveal({ children, className = "", delay = 0 }) {
     const ref = (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["useRef"])(null);
     const [on, setOn] = (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["useState"])(false);
     (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["useEffect"])(()=>{
@@ -1362,7 +1546,7 @@ function Section({ id, img, tone, fallback, zoom, motes, rays, caustics, classNa
                 io.disconnect();
             }
         }, {
-            threshold: 0.15
+            threshold: 0.12
         });
         io.observe(ref.current);
         return ()=>io.disconnect();
@@ -1376,32 +1560,53 @@ function Section({ id, img, tone, fallback, zoom, motes, rays, caustics, classNa
         children: children
     }, void 0, false, {
         fileName: "[project]/components/wedding-card.jsx",
-        lineNumber: 350,
+        lineNumber: 470,
         columnNumber: 5
     }, this);
 }
-/* ---------- frosted-glass card that tilts toward the pointer with a moving glare ---------- */ function Tilt({ children, className = "" }) {
-    const move = (e)=>{
-        const el = e.currentTarget;
+/* ---------- glass card that tilts toward the pointer (mouse only, frame-throttled) ---------- */ function Tilt({ children, className = "" }) {
+    const ref = (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["useRef"])(null);
+    const raf = (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["useRef"])(0);
+    const pt = (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["useRef"])(null);
+    const apply = ()=>{
+        raf.current = 0;
+        const el = ref.current, p = pt.current;
+        if (!el || !p) return;
         const b = el.getBoundingClientRect();
-        const x = (e.clientX - b.left) / b.width - 0.5;
-        const y = (e.clientY - b.top) / b.height - 0.5;
+        const x = (p.x - b.left) / b.width - 0.5;
+        const y = (p.y - b.top) / b.height - 0.5;
         el.style.transform = `perspective(900px) rotateX(${-y * 8}deg) rotateY(${x * 10}deg)`;
         el.style.setProperty("--gx", `${(x + 0.5) * 100}%`);
         el.style.setProperty("--gy", `${(y + 0.5) * 100}%`);
     };
     return /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("div", {
-        onPointerMove: move,
-        onPointerLeave: (e)=>e.currentTarget.style.transform = "",
-        className: `glass glare ${className}`,
+        ref: ref,
+        onPointerEnter: (e)=>{
+            if (e.pointerType !== "touch") e.currentTarget.style.willChange = "transform";
+        },
+        onPointerMove: (e)=>{
+            if (e.pointerType === "touch") return;
+            pt.current = {
+                x: e.clientX,
+                y: e.clientY
+            };
+            if (!raf.current) raf.current = requestAnimationFrame(apply);
+        },
+        onPointerLeave: (e)=>{
+            cancelAnimationFrame(raf.current);
+            raf.current = 0;
+            e.currentTarget.style.transform = "";
+            e.currentTarget.style.willChange = "";
+        },
+        className: `glass glass-b glare ${className}`,
         children: children
     }, void 0, false, {
         fileName: "[project]/components/wedding-card.jsx",
-        lineNumber: 368,
+        lineNumber: 493,
         columnNumber: 5
     }, this);
 }
-function Countdown() {
+const Countdown = /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["memo"])(function Countdown() {
     const [now, setNow] = (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["useState"])(null);
     (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["useEffect"])(()=>{
         setNow(Date.now());
@@ -1436,7 +1641,7 @@ function Countdown() {
         children: "Today, two hearts become one."
     }, void 0, false, {
         fileName: "[project]/components/wedding-card.jsx",
-        lineNumber: 388,
+        lineNumber: 528,
         columnNumber: 42
     }, this);
     return /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("div", {
@@ -1445,9 +1650,10 @@ function Countdown() {
                 className: "glass relative aspect-square overflow-hidden rounded-full",
                 children: [
                     /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("div", {
-                        className: "absolute inset-x-0 bottom-0 transition-all duration-700",
+                        className: "absolute inset-0 will-change-transform",
                         style: {
-                            height: `${Math.min(100, value / max * 100)}%`
+                            transform: `translate3d(0,${100 - Math.min(100, value / max * 100)}%,0)`,
+                            transition: "transform .8s cubic-bezier(.3,.7,.2,1)"
                         },
                         children: [
                             /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("svg", {
@@ -1459,25 +1665,25 @@ function Countdown() {
                                     fill: "rgba(154,219,214,.45)"
                                 }, void 0, false, {
                                     fileName: "[project]/components/wedding-card.jsx",
-                                    lineNumber: 395,
+                                    lineNumber: 538,
                                     columnNumber: 15
                                 }, this)
                             }, void 0, false, {
                                 fileName: "[project]/components/wedding-card.jsx",
-                                lineNumber: 394,
+                                lineNumber: 537,
                                 columnNumber: 13
                             }, this),
                             /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("div", {
                                 className: "h-full bg-[rgba(154,219,214,.32)]"
                             }, void 0, false, {
                                 fileName: "[project]/components/wedding-card.jsx",
-                                lineNumber: 397,
+                                lineNumber: 540,
                                 columnNumber: 13
                             }, this)
                         ]
                     }, void 0, true, {
                         fileName: "[project]/components/wedding-card.jsx",
-                        lineNumber: 393,
+                        lineNumber: 533,
                         columnNumber: 11
                     }, this),
                     /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("div", {
@@ -1488,7 +1694,7 @@ function Countdown() {
                                 children: now === null ? "··" : value
                             }, void 0, false, {
                                 fileName: "[project]/components/wedding-card.jsx",
-                                lineNumber: 400,
+                                lineNumber: 543,
                                 columnNumber: 13
                             }, this),
                             /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("span", {
@@ -1496,28 +1702,114 @@ function Countdown() {
                                 children: label
                             }, void 0, false, {
                                 fileName: "[project]/components/wedding-card.jsx",
-                                lineNumber: 401,
+                                lineNumber: 544,
                                 columnNumber: 13
                             }, this)
                         ]
                     }, void 0, true, {
                         fileName: "[project]/components/wedding-card.jsx",
-                        lineNumber: 399,
+                        lineNumber: 542,
                         columnNumber: 11
                     }, this)
                 ]
             }, label, true, {
                 fileName: "[project]/components/wedding-card.jsx",
-                lineNumber: 392,
+                lineNumber: 532,
                 columnNumber: 9
             }, this))
     }, void 0, false, {
         fileName: "[project]/components/wedding-card.jsx",
-        lineNumber: 390,
+        lineNumber: 530,
+        columnNumber: 5
+    }, this);
+});
+/* ---------- small leaf components: their state never re-renders the page ---------- */ function Blessings() {
+    const [quote, setQuote] = (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["useState"])(0);
+    (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["useEffect"])(()=>{
+        const id = setInterval(()=>setQuote((q)=>(q + 1) % BLESSINGS.length), 5000);
+        return ()=>clearInterval(id);
+    }, []);
+    return /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("blockquote", {
+        className: "rise max-w-2xl mx-auto",
+        children: [
+            /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("p", {
+                className: "italic text-2xl sm:text-3xl shadow-t",
+                children: [
+                    "“",
+                    BLESSINGS[quote][0],
+                    "”"
+                ]
+            }, void 0, true, {
+                fileName: "[project]/components/wedding-card.jsx",
+                lineNumber: 561,
+                columnNumber: 7
+            }, this),
+            /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("footer", {
+                className: "mt-3 text-[#F7E7BE]",
+                children: BLESSINGS[quote][1]
+            }, void 0, false, {
+                fileName: "[project]/components/wedding-card.jsx",
+                lineNumber: 562,
+                columnNumber: 7
+            }, this)
+        ]
+    }, quote, true, {
+        fileName: "[project]/components/wedding-card.jsx",
+        lineNumber: 560,
         columnNumber: 5
     }, this);
 }
-/* ---------- floating note: opens a short invitation message ---------- */ function Note() {
+const burst = (y = 0.6)=>(0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$canvas$2d$confetti$2f$dist$2f$confetti$2e$module$2e$mjs__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["default"])({
+        particleCount: 130,
+        spread: 110,
+        origin: {
+            y
+        },
+        colors: GOLD,
+        disableForReducedMotion: true
+    });
+function WishHeart() {
+    const [wish, setWish] = (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["useState"])(false);
+    return /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(__TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["Fragment"], {
+        children: [
+            /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("button", {
+                onClick: ()=>{
+                    setWish(true);
+                    burst(0.7);
+                    setTimeout(()=>setWish(false), 3500);
+                },
+                className: "glass heartbeat mt-10 w-16 h-16 rounded-full inline-grid place-items-center",
+                "aria-label": "Make a wish for the couple",
+                children: /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(__TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$lucide$2d$react$2f$dist$2f$esm$2f$icons$2f$heart$2e$mjs__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__$3c$export__default__as__Heart$3e$__["Heart"], {
+                    className: "w-7 h-7",
+                    fill: "currentColor"
+                }, void 0, false, {
+                    fileName: "[project]/components/wedding-card.jsx",
+                    lineNumber: 578,
+                    columnNumber: 9
+                }, this)
+            }, void 0, false, {
+                fileName: "[project]/components/wedding-card.jsx",
+                lineNumber: 573,
+                columnNumber: 7
+            }, this),
+            /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("p", {
+                className: "italic min-h-[2rem] mt-3 shadow-t",
+                "aria-live": "polite",
+                children: wish ? "Sachin will hold Sruthy’s hand when the day arrives." : "Tap the heart"
+            }, void 0, false, {
+                fileName: "[project]/components/wedding-card.jsx",
+                lineNumber: 580,
+                columnNumber: 7
+            }, this)
+        ]
+    }, void 0, true, {
+        fileName: "[project]/components/wedding-card.jsx",
+        lineNumber: 572,
+        columnNumber: 5
+    }, this);
+}
+function Note() {
     const [open, setOpen] = (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["useState"])(false);
     (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["useEffect"])(()=>{
         if (!open) return;
@@ -1546,7 +1838,8 @@ function Countdown() {
                 "#FFFFFF",
                 "#DDF4F2",
                 "#9ADBD6"
-            ]
+            ],
+            disableForReducedMotion: true
         });
     };
     return /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(__TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["Fragment"], {
@@ -1559,29 +1852,29 @@ function Countdown() {
                     className: "w-6 h-6"
                 }, void 0, false, {
                     fileName: "[project]/components/wedding-card.jsx",
-                    lineNumber: 425,
+                    lineNumber: 602,
                     columnNumber: 9
                 }, this)
             }, void 0, false, {
                 fileName: "[project]/components/wedding-card.jsx",
-                lineNumber: 424,
+                lineNumber: 601,
                 columnNumber: 7
             }, this),
             open && /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("div", {
                 role: "dialog",
                 "aria-label": "A note from Sachin and Sruthy",
                 onClick: ()=>setOpen(false),
-                className: "fixed inset-0 z-[90] grid place-items-center p-5 bg-[#06242E]/65 backdrop-blur-sm",
+                className: "fixed inset-0 z-[90] grid place-items-center p-5 bg-[#06242E]/75",
                 children: /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("div", {
                     onClick: (e)=>e.stopPropagation(),
-                    className: "unroll glass arch max-w-sm w-full px-8 pt-16 pb-10 text-center",
+                    className: "unroll glass glass-b arch max-w-sm w-full px-8 pt-16 pb-10 text-center",
                     children: [
                         /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("p", {
                             className: "display foil text-2xl mb-4",
                             children: "Washed ashore"
                         }, void 0, false, {
                             fileName: "[project]/components/wedding-card.jsx",
-                            lineNumber: 430,
+                            lineNumber: 607,
                             columnNumber: 13
                         }, this),
                         /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("p", {
@@ -1589,7 +1882,7 @@ function Countdown() {
                             children: "Our story began by the sea, and we would love for you to be there when it becomes forever."
                         }, void 0, false, {
                             fileName: "[project]/components/wedding-card.jsx",
-                            lineNumber: 431,
+                            lineNumber: 608,
                             columnNumber: 13
                         }, this),
                         /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("p", {
@@ -1597,7 +1890,7 @@ function Countdown() {
                             children: "Sachin & Sruthy"
                         }, void 0, false, {
                             fileName: "[project]/components/wedding-card.jsx",
-                            lineNumber: 432,
+                            lineNumber: 609,
                             columnNumber: 13
                         }, this),
                         /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("button", {
@@ -1606,66 +1899,293 @@ function Countdown() {
                             children: "Close"
                         }, void 0, false, {
                             fileName: "[project]/components/wedding-card.jsx",
-                            lineNumber: 433,
+                            lineNumber: 610,
                             columnNumber: 13
                         }, this)
                     ]
                 }, void 0, true, {
                     fileName: "[project]/components/wedding-card.jsx",
-                    lineNumber: 429,
+                    lineNumber: 606,
                     columnNumber: 11
                 }, this)
             }, void 0, false, {
                 fileName: "[project]/components/wedding-card.jsx",
-                lineNumber: 428,
+                lineNumber: 605,
                 columnNumber: 9
             }, this)
         ]
     }, void 0, true, {
         fileName: "[project]/components/wedding-card.jsx",
-        lineNumber: 423,
+        lineNumber: 600,
         columnNumber: 5
     }, this);
 }
-function WeddingCard() {
-    const [gate, setGate] = (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["useState"])("closed");
+function MusicButton({ audioRef }) {
     const [playing, setPlaying] = (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["useState"])(false);
+    const btn = (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["useRef"])(null);
+    (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["useEffect"])(()=>{
+        const a = audioRef.current;
+        const el = btn.current;
+        if (!a) return;
+        const on = ()=>setPlaying(true), off = ()=>setPlaying(false);
+        a.addEventListener("play", on);
+        a.addEventListener("pause", off);
+        setPlaying(!a.paused);
+        beatEls.add(el);
+        return ()=>{
+            a.removeEventListener("play", on);
+            a.removeEventListener("pause", off);
+            beatEls.delete(el);
+        };
+    }, [
+        audioRef
+    ]);
+    const toggle = ()=>{
+        const a = audioRef.current;
+        if (!a) return;
+        initAudio(a);
+        graph.ctx?.resume?.();
+        if (a.paused) a.play().catch(()=>setPlaying(false));
+        else a.pause();
+    };
+    return /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("button", {
+        ref: btn,
+        onClick: toggle,
+        "aria-label": playing ? "Pause music" : "Play music",
+        className: "btn music fixed bottom-5 right-5 z-40 !p-4",
+        children: playing ? /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(__TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$lucide$2d$react$2f$dist$2f$esm$2f$icons$2f$pause$2e$mjs__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__$3c$export__default__as__Pause$3e$__["Pause"], {}, void 0, false, {
+            fileName: "[project]/components/wedding-card.jsx",
+            lineNumber: 642,
+            columnNumber: 18
+        }, this) : /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(__TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$lucide$2d$react$2f$dist$2f$esm$2f$icons$2f$play$2e$mjs__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__$3c$export__default__as__Play$3e$__["Play"], {}, void 0, false, {
+            fileName: "[project]/components/wedding-card.jsx",
+            lineNumber: 642,
+            columnNumber: 30
+        }, this)
+    }, void 0, false, {
+        fileName: "[project]/components/wedding-card.jsx",
+        lineNumber: 641,
+        columnNumber: 5
+    }, this);
+}
+function Nav({ ready }) {
     const [menu, setMenu] = (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["useState"])(false);
     const [touring, setTouring] = (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["useState"])(false);
-    const [quote, setQuote] = (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["useState"])(0);
-    const [wish, setWish] = (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["useState"])(false);
-    const [scroll, setScroll] = (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["useState"])(0);
+    (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["useEffect"])(()=>{
+        const a = ()=>setTouring(true), b = ()=>setTouring(false);
+        window.addEventListener("tour-start", a);
+        window.addEventListener("tour-stop", b);
+        return ()=>{
+            window.removeEventListener("tour-start", a);
+            window.removeEventListener("tour-stop", b);
+            tourRun++;
+        };
+    }, []);
+    (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["useEffect"])(()=>{
+        if (!ready) return;
+        const id = setTimeout(runTour, 2600);
+        return ()=>clearTimeout(id);
+    }, [
+        ready
+    ]);
+    /* any real gesture ends the tour so the guest is never fought for control */ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["useEffect"])(()=>{
+        if (!touring) return;
+        const events = [
+            "wheel",
+            "touchmove",
+            "keydown"
+        ];
+        events.forEach((t)=>window.addEventListener(t, stopTour, {
+                passive: true
+            }));
+        return ()=>events.forEach((t)=>window.removeEventListener(t, stopTour));
+    }, [
+        touring
+    ]);
+    return /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("nav", {
+        className: "fixed top-4 right-4 lg:right-1/2 lg:translate-x-1/2 z-40",
+        children: [
+            /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("button", {
+                onClick: ()=>setMenu(!menu),
+                "aria-label": "Menu",
+                "aria-expanded": menu,
+                className: "lg:hidden glass glass-b rounded-full p-3",
+                children: menu ? /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(__TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$lucide$2d$react$2f$dist$2f$esm$2f$icons$2f$x$2e$mjs__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__$3c$export__default__as__X$3e$__["X"], {}, void 0, false, {
+                    fileName: "[project]/components/wedding-card.jsx",
+                    lineNumber: 671,
+                    columnNumber: 17
+                }, this) : /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(__TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$lucide$2d$react$2f$dist$2f$esm$2f$icons$2f$menu$2e$mjs__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__$3c$export__default__as__Menu$3e$__["Menu"], {}, void 0, false, {
+                    fileName: "[project]/components/wedding-card.jsx",
+                    lineNumber: 671,
+                    columnNumber: 25
+                }, this)
+            }, void 0, false, {
+                fileName: "[project]/components/wedding-card.jsx",
+                lineNumber: 670,
+                columnNumber: 7
+            }, this),
+            /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("div", {
+                className: `${menu ? "flex" : "hidden"} lg:flex flex-col lg:flex-row items-center gap-4 lg:gap-7 glass glass-b rounded-3xl lg:rounded-full px-7 py-4 lg:py-3 absolute right-0 top-14 lg:static whitespace-nowrap`,
+                children: [
+                    SECTIONS.map(([id, label])=>/*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("a", {
+                            href: `#${id}`,
+                            onClick: (e)=>{
+                                e.preventDefault();
+                                setMenu(false);
+                                goTo(id);
+                            },
+                            className: "font-bold hover:text-[#F7E7BE]",
+                            children: label
+                        }, id, false, {
+                            fileName: "[project]/components/wedding-card.jsx",
+                            lineNumber: 675,
+                            columnNumber: 11
+                        }, this)),
+                    /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("button", {
+                        onClick: ()=>{
+                            setMenu(false);
+                            touring ? stopTour() : runTour();
+                        },
+                        className: "italic text-[#9ADBD6] font-bold",
+                        children: touring ? "Stop tour" : "Take the tour"
+                    }, void 0, false, {
+                        fileName: "[project]/components/wedding-card.jsx",
+                        lineNumber: 677,
+                        columnNumber: 9
+                    }, this)
+                ]
+            }, void 0, true, {
+                fileName: "[project]/components/wedding-card.jsx",
+                lineNumber: 673,
+                columnNumber: 7
+            }, this)
+        ]
+    }, void 0, true, {
+        fileName: "[project]/components/wedding-card.jsx",
+        lineNumber: 669,
+        columnNumber: 5
+    }, this);
+}
+/* ---------- side rail: shows where you are, jumps on tap ---------- */ function SideRail() {
+    const [active, setActive] = (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["useState"])("hero");
+    (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["useEffect"])(()=>{
+        const els = SECTIONS.map(([id])=>document.getElementById(id)).filter(Boolean);
+        const io = new IntersectionObserver((es)=>{
+            for (const e of es)if (e.isIntersecting) setActive(e.target.id);
+        }, {
+            rootMargin: "-45% 0px -45% 0px"
+        });
+        els.forEach((el)=>io.observe(el));
+        return ()=>io.disconnect();
+    }, []);
+    return /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("div", {
+        className: "fixed right-4 top-1/2 -translate-y-1/2 z-40 hidden lg:flex flex-col gap-4",
+        children: SECTIONS.map(([id, label])=>/*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("button", {
+                onClick: ()=>goTo(id),
+                "aria-label": `Go to ${label}`,
+                "aria-current": active === id,
+                className: "group relative h-3 w-3",
+                children: [
+                    /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("span", {
+                        className: `block h-full w-full rounded-full border border-white/80 transition-all duration-500 ${active === id ? "bg-[#F7E7BE] scale-125" : "bg-white/10"}`
+                    }, void 0, false, {
+                        fileName: "[project]/components/wedding-card.jsx",
+                        lineNumber: 700,
+                        columnNumber: 11
+                    }, this),
+                    /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("span", {
+                        className: "pointer-events-none absolute right-6 top-1/2 -translate-y-1/2 whitespace-nowrap text-sm shadow-t opacity-0 transition-opacity group-hover:opacity-100",
+                        children: label
+                    }, void 0, false, {
+                        fileName: "[project]/components/wedding-card.jsx",
+                        lineNumber: 701,
+                        columnNumber: 11
+                    }, this)
+                ]
+            }, id, true, {
+                fileName: "[project]/components/wedding-card.jsx",
+                lineNumber: 699,
+                columnNumber: 9
+            }, this))
+    }, void 0, false, {
+        fileName: "[project]/components/wedding-card.jsx",
+        lineNumber: 697,
+        columnNumber: 5
+    }, this);
+}
+/* ---------- static CSS, injected once ---------- */ const STYLES = `
+@import url('https://fonts.googleapis.com/css2?family=Cinzel+Decorative:wght@700&family=Cormorant+Garamond:ital,wght@0,500;0,700;1,500&display=swap');
+html{scroll-behavior:auto!important}
+.shore{font-family:'Cormorant Garamond',serif;font-size:clamp(1.05rem,1vw + .85rem,1.25rem);background:#06242E;-webkit-tap-highlight-color:transparent}
+.display{font-family:'Cinzel Decorative',serif}
+.shadow-t{text-shadow:0 2px 18px rgba(0,0,0,.5)}
+.sec{contain:layout paint}
+.sec[data-off] *{animation-play-state:paused!important}
+.foil{background:linear-gradient(100deg,#C9A25A 20%,#FFF1C9 40%,#E0BC6E 55%,#C9A25A 80%);background-size:250% 100%;-webkit-background-clip:text;background-clip:text;color:transparent}
+.foil-live{animation:foil 10s linear infinite}
+@keyframes foil{to{background-position:-250% 0}}
+.glass{position:relative;background:linear-gradient(145deg,rgba(255,255,255,.18),rgba(255,255,255,.06)),rgba(6,36,46,.3);border:1px solid rgba(255,255,255,.3);box-shadow:0 30px 60px -30px rgba(0,0,0,.6),inset 0 1px 0 rgba(255,255,255,.4);transition:transform .2s;color:#fff}
+.glass-b{-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px)}
+.glare::after{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;background:radial-gradient(circle at var(--gx,50%) var(--gy,20%),rgba(255,255,255,.22),transparent 45%)}
+.arch{border-radius:999px 999px 24px 24px}
+.btn{display:inline-flex;align-items:center;gap:.5rem;padding:.8rem 1.6rem;border-radius:99px;background:linear-gradient(110deg,#A9803A,#E8C887,#A9803A);color:#2a1d05;font-weight:700;box-shadow:0 10px 25px -10px rgba(0,0,0,.6);transition:transform .2s}
+.btn:hover{transform:translateY(-3px)}
+.music{box-shadow:0 10px 25px -10px rgba(0,0,0,.6),0 0 calc(var(--beat,0)*46px) calc(var(--beat,0)*10px) rgba(255,226,150,.7)}
+button:focus-visible,a:focus-visible{outline:3px solid #9ADBD6;outline-offset:3px}
+.kenburns{animation:kb 28s ease-in-out infinite alternate}
+@keyframes kb{from{transform:scale(1) translate3d(0,0,0)}to{transform:scale(1.08) translate3d(-1.5%,-1%,0)}}
+.rays{position:absolute;inset:-20% -10% 30% -10%;pointer-events:none;background:repeating-linear-gradient(104deg,transparent 0 4%,rgba(255,236,190,.1) 6%,rgba(255,236,190,.2) 9%,rgba(255,236,190,.1) 12%,transparent 14% 20%);-webkit-mask-image:linear-gradient(to bottom,#000,transparent 75%);mask-image:linear-gradient(to bottom,#000,transparent 75%);opacity:calc(.5 + var(--beat,0)*.9);will-change:transform;animation:rays 18s ease-in-out infinite alternate}
+@keyframes rays{from{transform:translate3d(-3%,0,0) skewX(-2deg)}to{transform:translate3d(3%,0,0) skewX(2deg)}}
+.grain{position:fixed;inset:0;z-index:35;pointer-events:none;opacity:.06;background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>")}
+.vignette{position:fixed;inset:0;z-index:34;pointer-events:none;background:radial-gradient(ellipse at center,transparent 55%,rgba(0,0,0,.4))}
+.grade{position:fixed;inset:0;z-index:33;pointer-events:none;will-change:opacity}
+.grade-w{background:rgba(255,176,90,.1);opacity:1}
+.grade-d{background:rgba(18,28,90,.26);opacity:0}
+.bar{transform-origin:left;transform:scaleX(0);will-change:transform}
+.shore[data-tier=low] .glass-b{-webkit-backdrop-filter:none;backdrop-filter:none}
+.shore[data-tier=low] .fx{display:none!important}
+.shore[data-tier=low] .foil-live{animation:none}
+.focus-in{animation:focus 2.2s cubic-bezier(.2,.7,.2,1) both}
+@keyframes focus{from{filter:blur(16px);opacity:0;transform:translate3d(0,10px,0) scale(1.04)}}
+.draw{fill:rgba(247,231,190,0);stroke:#F7E7BE;stroke-width:1.4;stroke-dasharray:600;stroke-dashoffset:600;animation:draw 3.2s .4s ease forwards}
+@keyframes draw{70%{fill:rgba(247,231,190,0)}to{stroke-dashoffset:0;fill:#F7E7BE}}
+.wave-run{animation:wave 8s linear infinite}
+@keyframes wave{to{transform:translate3d(-50%,0,0)}}
+.reveal{opacity:0;transform:translate3d(0,26px,0);transition:opacity .9s ease,transform .9s cubic-bezier(.2,.7,.2,1)}
+.reveal.in{opacity:1;transform:none}
+.rise{animation:rise .9s ease both}
+@keyframes rise{from{opacity:0;transform:translate3d(0,12px,0)}}
+.unroll{animation:unroll .7s cubic-bezier(.2,.8,.2,1) both}
+@keyframes unroll{from{opacity:0;transform:scale(.7) rotate(-6deg)}}
+.float{animation:float 6s ease-in-out infinite}
+@keyframes float{0%,100%{transform:translate3d(0,0,0)}50%{transform:translate3d(0,-8px,0)}}
+.heartbeat{animation:beat 1.4s ease-in-out infinite}
+@keyframes beat{15%{transform:scale(1.25)}30%{transform:scale(1)}45%{transform:scale(1.18)}}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}.reveal{opacity:1;transform:none}.draw{stroke-dashoffset:0;fill:#F7E7BE}.focus-in{opacity:1}.grain{display:none}}
+`;
+const Styles = /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["memo"])(function Styles() {
+    return /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("style", {
+        children: STYLES
+    }, void 0, false, {
+        fileName: "[project]/components/wedding-card.jsx",
+        lineNumber: 760,
+        columnNumber: 10
+    }, this);
+});
+function WeddingCard() {
+    const [gate, setGate] = (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["useState"])("closed");
+    const [ready, setReady] = (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["useState"])(false); // heavy effects start shortly after the first tap
     const audio = (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["useRef"])(null);
     const root = (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["useRef"])(null);
-    const analyser = (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["useRef"])(null);
-    const actx = (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["useRef"])(null);
-    const aim = (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["useRef"])({
-        x: 0,
-        y: 0
-    });
-    const burst = (y = 0.6)=>(0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$canvas$2d$confetti$2f$dist$2f$confetti$2e$module$2e$mjs__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["default"])({
-            particleCount: 130,
-            spread: 110,
-            origin: {
-                y
-            },
-            colors: GOLD
-        });
-    /* music drives the light: an analyser feeds sun glitter, caustics and the light rays */ const initAudio = ()=>{
-        try {
-            if (analyser.current || !audio.current) return;
-            const AC = window.AudioContext || window.webkitAudioContext;
-            const ctx = new AC();
-            const src = ctx.createMediaElementSource(audio.current);
-            const an = ctx.createAnalyser();
-            an.fftSize = 128;
-            src.connect(an);
-            an.connect(ctx.destination);
-            actx.current = ctx;
-            analyser.current = an;
-            ctx.resume?.();
-        } catch  {}
-    };
+    const bar = (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["useRef"])(null);
+    const warm = (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["useRef"])(null);
+    const dusk = (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["useRef"])(null);
+    const fx = ready || gate === "open";
+    /* quality tier, decided once before children start their effects */ useIso(()=>{
+        const n = navigator;
+        perf.low = reducedMotion() || (n.hardwareConcurrency || 8) <= 4 || (n.deviceMemory || 8) <= 3;
+        root.current.dataset.tier = perf.low ? "low" : "high";
+    }, []);
     const askMotion = ()=>{
         const D = window.DeviceOrientationEvent;
         if (D && typeof D.requestPermission === "function") D.requestPermission().catch(()=>{});
@@ -1673,109 +2193,141 @@ function WeddingCard() {
     const startShow = ()=>{
         burst();
         askMotion();
-        initAudio();
-        audio.current?.play().catch(()=>setPlaying(false));
+        initAudio(audio.current);
+        audio.current?.play().catch(()=>{});
+        setTimeout(()=>setReady(true), 900); // compile shaders while the card opens, not on the tap
     };
-    (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["useEffect"])(()=>{
-        if (gate !== "open") return;
-        const id = setTimeout(()=>setTouring(true), 2000);
-        return ()=>clearTimeout(id);
-    }, [
-        gate
-    ]);
-    const toggleMusic = ()=>{
-        const a = audio.current;
-        if (!a) return;
-        initAudio();
-        actx.current?.resume?.();
-        if (a.paused) a.play().catch(()=>setPlaying(false));
-        else a.pause();
-    };
-    (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["useEffect"])(()=>{
-        const id = setInterval(()=>setQuote((q)=>(q + 1) % BLESSINGS.length), 5000);
-        const onScroll = ()=>{
-            const max = document.documentElement.scrollHeight - window.innerHeight;
-            setScroll(max > 0 ? window.scrollY / max : 0);
+    /* decode the remaining photos in idle time so scrolling never waits on an image */ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["useEffect"])(()=>{
+        if (!fx) return;
+        let stop = false, i = 2;
+        const idle = window.requestIdleCallback || ((f)=>setTimeout(f, 300));
+        const next = ()=>{
+            if (stop || i > 7) return;
+            const img = new Image();
+            img.decoding = "async";
+            img.src = `/image${i++}.jpg`;
+            (img.decode ? img.decode() : Promise.resolve()).catch(()=>{}).finally(()=>idle(next));
         };
-        window.addEventListener("scroll", onScroll, {
-            passive: true
-        });
+        idle(next);
         return ()=>{
-            clearInterval(id);
-            window.removeEventListener("scroll", onScroll);
+            stop = true;
         };
-    }, []);
-    /* engine loop: smooths pointer / phone-tilt input into --mx --my, and music energy into --beat */ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["useEffect"])(()=>{
+    }, [
+        fx
+    ]);
+    /* the engine: one frame loop for scroll, parallax, light grading and music energy */ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["useEffect"])(()=>{
         const el = root.current;
-        const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        const a = audio.current;
+        const still = reducedMotion();
         const bins = new Uint8Array(64);
-        let raf = 0, sx = 0, sy = 0, shownBeat = 0;
-        const onMove = (e)=>{
-            aim.current.x = e.clientX / window.innerWidth - 0.5;
-            aim.current.y = e.clientY / window.innerHeight - 0.5;
+        let raf = 0, last = 0, ema = 16, samples = 0, ax = 0, ay = 0, sx = 0, sy = 0;
+        let prevY = window.scrollY, lastY = -1, vel = 0, dirty = true, vh = window.innerHeight, shown = 0, shownAt = 0;
+        const clamp = (v)=>Math.max(-0.5, Math.min(0.5, v));
+        const schedule = ()=>{
+            if (!raf) raf = requestAnimationFrame(frame);
         };
-        const onTilt = (e)=>{
-            if (e.gamma == null || e.beta == null) return;
-            aim.current.x = Math.max(-0.5, Math.min(0.5, e.gamma / 45));
-            aim.current.y = Math.max(-0.5, Math.min(0.5, (e.beta - 45) / 60));
+        const measure = ()=>{
+            vh = window.innerHeight;
+            const y = window.scrollY;
+            layers.forEach((L)=>{
+                const r = L.host.getBoundingClientRect();
+                L.top = r.top + y;
+                L.h = r.height;
+            });
+            dirty = true;
+            schedule();
         };
-        const loop = ()=>{
-            sx += (aim.current.x - sx) * 0.06;
-            sy += (aim.current.y - sy) * 0.06;
-            el.style.setProperty("--mx", sx.toFixed(3));
-            el.style.setProperty("--my", sy.toFixed(3));
+        function frame(now) {
+            raf = 0;
+            const dt = now - last;
+            last = now;
+            /* if scrolling itself is slow on this device, drop to the light tier on the fly */ if (dt < 120 && !perf.low) {
+                ema += (dt - ema) * 0.1;
+                if (++samples > 90 && ema > 36) {
+                    perf.low = true;
+                    el.dataset.tier = "low";
+                }
+            }
+            sx += (ax - sx) * 0.08;
+            sy += (ay - sy) * 0.08;
+            const moving = Math.abs(ax - sx) > 0.0008 || Math.abs(ay - sy) > 0.0008;
+            const y = window.scrollY;
+            vel += (Math.min(1, Math.abs(y - prevY) / 36) - vel) * 0.12;
+            prevY = y;
+            if (y !== lastY || moving || dirty) {
+                lastY = y;
+                dirty = false;
+                const max = document.documentElement.scrollHeight - vh;
+                const p = max > 0 ? Math.min(1, y / max) : 0;
+                if (bar.current) bar.current.style.transform = `scaleX(${p.toFixed(4)})`;
+                if (warm.current) warm.current.style.opacity = (1 - p).toFixed(3); // golden hour fades...
+                if (dusk.current) dusk.current.style.opacity = (p * p).toFixed(3); // ...into dusk by the footer
+                if ("TURBOPACK compile-time truthy", 1) {
+                    layers.forEach((L)=>{
+                        if (!(L.top < y + vh * 1.5 && L.top + L.h > y - vh * 0.5)) return;
+                        const k = (L.top + L.h / 2 - y - vh / 2) / vh;
+                        const tx = -sx * (L.zoom ? 22 : 10);
+                        const ty = k * -48 - sy * (L.zoom ? 12 : 6);
+                        L.el.style.transform = `translate3d(${tx.toFixed(1)}px,${ty.toFixed(1)}px,0) scale(1.14)`;
+                    });
+                }
+            }
+            const playing = a && !a.paused && graph.an;
             let en = 0;
-            if (analyser.current) {
-                analyser.current.getByteFrequencyData(bins);
+            if (playing) {
+                graph.an.getByteFrequencyData(bins);
                 let s = 0;
                 for(let i = 0; i < 8; i++)s += bins[i];
                 en = s / 8 / 255;
             }
-            live.energy += (en - live.energy) * 0.2;
-            if (Math.abs(live.energy - shownBeat) > 0.01) {
-                shownBeat = live.energy;
-                el.style.setProperty("--beat", shownBeat.toFixed(2));
+            live.beat += (en - live.beat) * 0.18;
+            live.energy += (Math.max(en, vel * 0.5) - live.energy) * 0.18; // sun glitter also answers scroll speed
+            if (Math.abs(live.beat - shown) > 0.02 && now - shownAt > 50) {
+                shown = live.beat;
+                shownAt = now;
+                const v = shown.toFixed(2);
+                beatEls.forEach((n)=>n.style.setProperty("--beat", v));
             }
-            raf = requestAnimationFrame(loop);
+            if (moving || vel > 0.01 || playing || live.energy > 0.01) schedule();
+        }
+        const onMove = (e)=>{
+            if (still || e.pointerType === "touch") return;
+            ax = e.clientX / window.innerWidth - 0.5;
+            ay = e.clientY / window.innerHeight - 0.5;
+            schedule();
         };
+        const onTilt = (e)=>{
+            if (still || e.gamma == null || e.beta == null) return;
+            const nx = clamp(e.gamma / 45), ny = clamp((e.beta - 45) / 60);
+            if (Math.abs(nx - ax) > 0.004 || Math.abs(ny - ay) > 0.004) {
+                ax = nx;
+                ay = ny;
+                schedule();
+            }
+        };
+        const ro = new ResizeObserver(measure);
+        ro.observe(document.body);
+        window.addEventListener("resize", measure);
+        window.addEventListener("scroll", schedule, {
+            passive: true
+        });
         window.addEventListener("pointermove", onMove, {
             passive: true
         });
         window.addEventListener("deviceorientation", onTilt);
-        if (!still) raf = requestAnimationFrame(loop);
+        a?.addEventListener("play", schedule);
+        document.fonts?.ready.then(measure);
+        measure();
         return ()=>{
             cancelAnimationFrame(raf);
+            ro.disconnect();
+            window.removeEventListener("resize", measure);
+            window.removeEventListener("scroll", schedule);
             window.removeEventListener("pointermove", onMove);
             window.removeEventListener("deviceorientation", onTilt);
+            a?.removeEventListener("play", schedule);
         };
     }, []);
-    (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["useEffect"])(()=>{
-        if (!touring) return;
-        let step = 0;
-        const go = ()=>document.getElementById(SECTIONS[step % SECTIONS.length][0])?.scrollIntoView({
-                behavior: "smooth"
-            });
-        go();
-        const id = setInterval(()=>{
-            step += 1;
-            go();
-            if (step >= SECTIONS.length) setTouring(false);
-        }, 3200);
-        const stop = ()=>setTouring(false);
-        window.addEventListener("wheel", stop, {
-            passive: true
-        });
-        window.addEventListener("touchmove", stop, {
-            passive: true
-        });
-        return ()=>{
-            clearInterval(id);
-            window.removeEventListener("wheel", stop);
-            window.removeEventListener("touchmove", stop);
-        };
-    }, [
-        touring
-    ]);
     const saveDate = ()=>{
         const ics = [
             "BEGIN:VCALENDAR",
@@ -1802,691 +2354,569 @@ function WeddingCard() {
         a.click();
         URL.revokeObjectURL(url);
     };
-    /* hero text pulls into focus like a camera rack-focus once the entrance ends */ const focus = (delay = 0)=>({
-            className: gate === "open" ? "focus-in" : "opacity-0",
+    /* hero text pulls into focus like a camera rack-focus once the entrance ends */ const focus = (delay)=>gate === "open" ? {
+            className: "focus-in",
             style: {
                 animationDelay: `${delay}ms`
             }
-        });
-    return /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("div", {
-        ref: root,
-        className: "shore min-h-screen overflow-x-hidden text-white",
-        children: [
-            /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("style", {
-                children: `
-        @import url('https://fonts.googleapis.com/css2?family=Cinzel+Decorative:wght@700&family=Cormorant+Garamond:ital,wght@0,500;0,700;1,500&display=swap');
-        html{scroll-behavior:smooth}
-        .shore{font-family:'Cormorant Garamond',serif;font-size:clamp(1.05rem,1vw + .85rem,1.25rem);background:#06242E}
-        .display{font-family:'Cinzel Decorative',serif}
-        .shadow-t{text-shadow:0 2px 18px rgba(0,0,0,.5)}
-        .foil{background:linear-gradient(100deg,#C9A25A 20%,#FFF1C9 40%,#E0BC6E 55%,#C9A25A 80%);background-size:250% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;animation:foil 6s linear infinite}
-        @keyframes foil{to{background-position:-250% 0}}
-        .glass{position:relative;background:linear-gradient(145deg,rgba(255,255,255,.2),rgba(255,255,255,.07));border:1px solid rgba(255,255,255,.32);box-shadow:0 30px 60px -30px rgba(0,0,0,.6),inset 0 1px 0 rgba(255,255,255,.4);-webkit-backdrop-filter:blur(18px) saturate(1.4);backdrop-filter:blur(18px) saturate(1.4);transition:transform .2s;color:#fff}
-        .glare::after{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;background:radial-gradient(circle at var(--gx,50%) var(--gy,20%),rgba(255,255,255,.35),transparent 45%);mix-blend-mode:soft-light}
-        .arch{border-radius:999px 999px 24px 24px}
-        .btn{display:inline-flex;align-items:center;gap:.5rem;padding:.8rem 1.6rem;border-radius:99px;background:linear-gradient(110deg,#A9803A,#E8C887,#A9803A);color:#2a1d05;font-weight:700;box-shadow:0 10px 25px -10px rgba(0,0,0,.6);transition:transform .2s}
-        .btn:hover{transform:translateY(-3px)}
-        .music{box-shadow:0 10px 25px -10px rgba(0,0,0,.6),0 0 calc(var(--beat,0)*46px) calc(var(--beat,0)*10px) rgba(255,226,150,.7)}
-        button:focus-visible,a:focus-visible{outline:3px solid #9ADBD6;outline-offset:3px}
-        .kenburns{animation:kb 28s ease-in-out infinite alternate}
-        @keyframes kb{from{transform:scale(1) translate(0,0)}to{transform:scale(1.08) translate(-1.5%,-1%)}}
-        .rays{position:absolute;inset:-20% -10% 30% -10%;pointer-events:none;background:repeating-linear-gradient(104deg,transparent 0 7%,rgba(255,236,190,.22) 9%,transparent 13% 20%);filter:blur(14px);mix-blend-mode:screen;-webkit-mask-image:linear-gradient(to bottom,#000,transparent 75%);mask-image:linear-gradient(to bottom,#000,transparent 75%);opacity:calc(.5 + var(--beat,0)*.9);animation:rays 16s ease-in-out infinite alternate}
-        @keyframes rays{from{transform:translateX(-3%) skewX(-2deg)}to{transform:translateX(3%) skewX(2deg)}}
-        .grain{position:fixed;inset:-50%;z-index:35;pointer-events:none;opacity:.08;mix-blend-mode:overlay;background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");animation:grain 1s steps(6) infinite}
-        @keyframes grain{0%{transform:translate(0,0)}20%{transform:translate(-4%,3%)}40%{transform:translate(3%,-5%)}60%{transform:translate(-6%,-2%)}80%{transform:translate(5%,4%)}100%{transform:translate(0,0)}}
-        .vignette{position:fixed;inset:0;z-index:34;pointer-events:none;box-shadow:inset 0 0 180px rgba(0,0,0,.4)}
-        .focus-in{animation:focus 2.4s cubic-bezier(.2,.7,.2,1) both}
-        @keyframes focus{from{filter:blur(18px);opacity:0;letter-spacing:.22em;transform:scale(1.06)}}
-        .draw{fill:rgba(247,231,190,0);stroke:#F7E7BE;stroke-width:1.4;stroke-dasharray:600;stroke-dashoffset:600;animation:draw 3.2s .4s ease forwards}
-        @keyframes draw{70%{fill:rgba(247,231,190,0)}to{stroke-dashoffset:0;fill:#F7E7BE}}
-        .wave-run{animation:wave 8s linear infinite}
-        @keyframes wave{to{transform:translateX(-50%)}}
-        .reveal{opacity:0;transform:translateY(30px) scale(.97);filter:blur(6px);transition:opacity 1s,transform 1s cubic-bezier(.2,.7,.2,1),filter 1s}
-        .reveal.in{opacity:1;transform:none;filter:none}
-        .rise{animation:rise 1s ease both}
-        @keyframes rise{from{opacity:0;filter:blur(8px);transform:translateY(14px)}}
-        .unroll{animation:unroll .7s cubic-bezier(.2,.8,.2,1) both}
-        @keyframes unroll{from{opacity:0;transform:scale(.7) rotate(-6deg)}}
-        .float{animation:float 6s ease-in-out infinite}
-        @keyframes float{0%,100%{transform:translateY(0)}50%{transform:translateY(-8px)}}
-        .heartbeat{animation:beat 1.4s ease-in-out infinite}
-        @keyframes beat{15%{transform:scale(1.25)}30%{transform:scale(1)}45%{transform:scale(1.18)}}
-        @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important;scroll-behavior:auto!important}.reveal{opacity:1;transform:none;filter:none}.draw{stroke-dashoffset:0;fill:#F7E7BE}.focus-in{opacity:1}.grain{display:none}}
-      `
-            }, void 0, false, {
-                fileName: "[project]/components/wedding-card.jsx",
-                lineNumber: 599,
-                columnNumber: 7
-            }, this),
-            /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("audio", {
-                ref: audio,
-                src: "/music.mp3",
-                loop: true,
-                onPlay: ()=>{
-                    setPlaying(true);
-                    actx.current?.resume?.();
-                },
-                onPause: ()=>setPlaying(false)
-            }, void 0, false, {
-                fileName: "[project]/components/wedding-card.jsx",
-                lineNumber: 640,
-                columnNumber: 7
-            }, this),
-            gate !== "open" && /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(__TURBOPACK__imported__module__$5b$project$5d2f$components$2f$entrance$2f$cinematic$2d$entrance$2e$tsx__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["CinematicEntrance"], {
-                onStart: startShow,
-                onComplete: ()=>setGate("open")
-            }, void 0, false, {
-                fileName: "[project]/components/wedding-card.jsx",
-                lineNumber: 648,
-                columnNumber: 27
-            }, this),
-            /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(Note, {}, void 0, false, {
-                fileName: "[project]/components/wedding-card.jsx",
-                lineNumber: 649,
-                columnNumber: 7
-            }, this),
-            /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("div", {
-                "aria-hidden": true,
-                className: "grain"
-            }, void 0, false, {
-                fileName: "[project]/components/wedding-card.jsx",
-                lineNumber: 652,
-                columnNumber: 7
-            }, this),
-            /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("div", {
-                "aria-hidden": true,
-                className: "vignette"
-            }, void 0, false, {
-                fileName: "[project]/components/wedding-card.jsx",
-                lineNumber: 653,
-                columnNumber: 7
-            }, this),
-            /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("div", {
-                className: "fixed top-0 inset-x-0 h-1 z-50 bg-white/10 pointer-events-none",
-                children: /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("div", {
-                    className: "h-full bg-gradient-to-r from-[#9ADBD6] to-[#F7E7BE]",
-                    style: {
-                        width: `${scroll * 100}%`
-                    }
+        } : {
+            className: "opacity-0",
+            style: {}
+        };
+    const f1 = focus(200), f2 = focus(500), f3 = focus(900), f4 = focus(1300);
+    return /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(Fx.Provider, {
+        value: fx,
+        children: /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("div", {
+            ref: root,
+            className: "shore min-h-screen overflow-x-hidden text-white",
+            children: [
+                /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(Styles, {}, void 0, false, {
+                    fileName: "[project]/components/wedding-card.jsx",
+                    lineNumber: 938,
+                    columnNumber: 9
+                }, this),
+                /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("audio", {
+                    ref: audio,
+                    src: "/music.mp3",
+                    loop: true,
+                    preload: "auto",
+                    onPlay: ()=>graph.ctx?.resume?.()
                 }, void 0, false, {
                     fileName: "[project]/components/wedding-card.jsx",
-                    lineNumber: 657,
+                    lineNumber: 939,
                     columnNumber: 9
-                }, this)
-            }, void 0, false, {
-                fileName: "[project]/components/wedding-card.jsx",
-                lineNumber: 656,
-                columnNumber: 7
-            }, this),
-            /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("nav", {
-                className: "fixed top-4 right-4 lg:right-1/2 lg:translate-x-1/2 z-40",
-                children: [
-                    /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("button", {
-                        onClick: ()=>setMenu(!menu),
-                        "aria-label": "Menu",
-                        "aria-expanded": menu,
-                        className: "lg:hidden glass rounded-full p-3",
-                        children: menu ? /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(__TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$lucide$2d$react$2f$dist$2f$esm$2f$icons$2f$x$2e$mjs__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__$3c$export__default__as__X$3e$__["X"], {}, void 0, false, {
-                            fileName: "[project]/components/wedding-card.jsx",
-                            lineNumber: 662,
-                            columnNumber: 19
-                        }, this) : /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(__TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$lucide$2d$react$2f$dist$2f$esm$2f$icons$2f$menu$2e$mjs__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__$3c$export__default__as__Menu$3e$__["Menu"], {}, void 0, false, {
-                            fileName: "[project]/components/wedding-card.jsx",
-                            lineNumber: 662,
-                            columnNumber: 27
-                        }, this)
+                }, this),
+                gate !== "open" && /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(__TURBOPACK__imported__module__$5b$project$5d2f$components$2f$entrance$2f$cinematic$2d$entrance$2e$tsx__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["CinematicEntrance"], {
+                    onStart: startShow,
+                    onComplete: ()=>setGate("open")
+                }, void 0, false, {
+                    fileName: "[project]/components/wedding-card.jsx",
+                    lineNumber: 941,
+                    columnNumber: 29
+                }, this),
+                /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(Note, {}, void 0, false, {
+                    fileName: "[project]/components/wedding-card.jsx",
+                    lineNumber: 942,
+                    columnNumber: 9
+                }, this),
+                /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("div", {
+                    "aria-hidden": true,
+                    className: "grain fx"
+                }, void 0, false, {
+                    fileName: "[project]/components/wedding-card.jsx",
+                    lineNumber: 945,
+                    columnNumber: 9
+                }, this),
+                /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("div", {
+                    "aria-hidden": true,
+                    className: "vignette"
+                }, void 0, false, {
+                    fileName: "[project]/components/wedding-card.jsx",
+                    lineNumber: 946,
+                    columnNumber: 9
+                }, this),
+                /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("div", {
+                    ref: warm,
+                    "aria-hidden": true,
+                    className: "grade grade-w"
+                }, void 0, false, {
+                    fileName: "[project]/components/wedding-card.jsx",
+                    lineNumber: 947,
+                    columnNumber: 9
+                }, this),
+                /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("div", {
+                    ref: dusk,
+                    "aria-hidden": true,
+                    className: "grade grade-d"
+                }, void 0, false, {
+                    fileName: "[project]/components/wedding-card.jsx",
+                    lineNumber: 948,
+                    columnNumber: 9
+                }, this),
+                /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("div", {
+                    className: "fixed top-0 inset-x-0 h-1 z-50 bg-white/10 pointer-events-none",
+                    children: /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("div", {
+                        ref: bar,
+                        className: "bar h-full w-full bg-gradient-to-r from-[#9ADBD6] to-[#F7E7BE]"
                     }, void 0, false, {
                         fileName: "[project]/components/wedding-card.jsx",
-                        lineNumber: 661,
-                        columnNumber: 9
-                    }, this),
-                    /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("div", {
-                        className: `${menu ? "flex" : "hidden"} lg:flex flex-col lg:flex-row items-center gap-4 lg:gap-7 glass rounded-3xl lg:rounded-full px-7 py-4 lg:py-3 absolute right-0 top-14 lg:static whitespace-nowrap`,
-                        children: [
-                            SECTIONS.map(([id, label])=>/*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("a", {
-                                    href: `#${id}`,
-                                    onClick: ()=>setMenu(false),
-                                    className: "font-bold hover:text-[#F7E7BE]",
-                                    children: label
-                                }, id, false, {
-                                    fileName: "[project]/components/wedding-card.jsx",
-                                    lineNumber: 666,
-                                    columnNumber: 13
-                                }, this)),
-                            /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("button", {
-                                onClick: ()=>{
-                                    setMenu(false);
-                                    setTouring(!touring);
-                                },
-                                className: "italic text-[#9ADBD6] font-bold",
-                                children: touring ? "Stop tour" : "Take the tour"
-                            }, void 0, false, {
-                                fileName: "[project]/components/wedding-card.jsx",
-                                lineNumber: 668,
-                                columnNumber: 11
-                            }, this)
-                        ]
-                    }, void 0, true, {
-                        fileName: "[project]/components/wedding-card.jsx",
-                        lineNumber: 664,
-                        columnNumber: 9
+                        lineNumber: 951,
+                        columnNumber: 11
                     }, this)
-                ]
-            }, void 0, true, {
-                fileName: "[project]/components/wedding-card.jsx",
-                lineNumber: 660,
-                columnNumber: 7
-            }, this),
-            /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("button", {
-                onClick: toggleMusic,
-                "aria-label": playing ? "Pause music" : "Play music",
-                className: "btn music fixed bottom-5 right-5 z-40 !p-4",
-                children: playing ? /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(__TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$lucide$2d$react$2f$dist$2f$esm$2f$icons$2f$pause$2e$mjs__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__$3c$export__default__as__Pause$3e$__["Pause"], {}, void 0, false, {
+                }, void 0, false, {
                     fileName: "[project]/components/wedding-card.jsx",
-                    lineNumber: 675,
-                    columnNumber: 20
-                }, this) : /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(__TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$lucide$2d$react$2f$dist$2f$esm$2f$icons$2f$play$2e$mjs__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__$3c$export__default__as__Play$3e$__["Play"], {}, void 0, false, {
+                    lineNumber: 950,
+                    columnNumber: 9
+                }, this),
+                /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(Nav, {
+                    ready: gate === "open"
+                }, void 0, false, {
                     fileName: "[project]/components/wedding-card.jsx",
-                    lineNumber: 675,
-                    columnNumber: 32
-                }, this)
-            }, void 0, false, {
-                fileName: "[project]/components/wedding-card.jsx",
-                lineNumber: 674,
-                columnNumber: 7
-            }, this),
-            /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(Section, {
-                id: "hero",
-                img: "/image1.jpg",
-                zoom: true,
-                motes: "dust",
-                rays: true,
-                fallback: "linear-gradient(to bottom,#F6D9A0,#9ADBD6 60%,#1C8C99)",
-                tone: "linear-gradient(to bottom,rgba(6,36,46,.6),rgba(6,36,46,.2) 45%,rgba(6,36,46,.55))",
-                className: "min-h-[100svh] flex flex-col items-center justify-center text-center px-5 pt-28 pb-[32svh]",
-                children: [
-                    /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("div", {
-                        className: "relative z-10 flex flex-col items-center w-full max-w-3xl",
-                        children: [
-                            /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(Coordinates, {
-                                className: "mb-8"
-                            }, void 0, false, {
-                                fileName: "[project]/components/wedding-card.jsx",
-                                lineNumber: 690,
-                                columnNumber: 11
-                            }, this),
-                            /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("p", {
-                                ...focus(200),
-                                className: `${focus(200).className} italic text-lg sm:text-xl shadow-t`,
-                                children: "In God's eternal grace and love"
-                            }, void 0, false, {
-                                fileName: "[project]/components/wedding-card.jsx",
-                                lineNumber: 691,
-                                columnNumber: 11
-                            }, this),
-                            /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("h1", {
-                                ...focus(500),
-                                className: `${focus(500).className} display foil text-[clamp(2.4rem,9vw,5.5rem)] leading-tight my-4 drop-shadow-[0_4px_24px_rgba(0,0,0,.5)]`,
-                                children: "Sachin & Sruthy"
-                            }, void 0, false, {
-                                fileName: "[project]/components/wedding-card.jsx",
-                                lineNumber: 692,
-                                columnNumber: 11
-                            }, this),
-                            /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("p", {
-                                ...focus(900),
-                                className: `${focus(900).className} text-xl sm:text-2xl max-w-xl leading-relaxed shadow-t`,
-                                children: "Together with our families, we joyfully invite you to witness our marriage and share in our happiness."
-                            }, void 0, false, {
-                                fileName: "[project]/components/wedding-card.jsx",
-                                lineNumber: 695,
-                                columnNumber: 11
-                            }, this),
-                            /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("p", {
-                                ...focus(1300),
-                                className: `${focus(1300).className} mt-6 text-lg sm:text-xl text-[#F7E7BE] shadow-t`,
-                                children: [
-                                    "Monday, 18 January 2027 · 11:00 AM",
-                                    /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("span", {
-                                        className: "block text-base sm:text-lg text-white/90 italic",
-                                        children: VENUE
-                                    }, void 0, false, {
-                                        fileName: "[project]/components/wedding-card.jsx",
-                                        lineNumber: 700,
-                                        columnNumber: 13
-                                    }, this)
-                                ]
-                            }, void 0, true, {
-                                fileName: "[project]/components/wedding-card.jsx",
-                                lineNumber: 698,
-                                columnNumber: 11
-                            }, this)
-                        ]
-                    }, void 0, true, {
-                        fileName: "[project]/components/wedding-card.jsx",
-                        lineNumber: 689,
-                        columnNumber: 9
-                    }, this),
-                    /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(ShaderCanvas, {
-                        frag: OCEAN,
-                        interactive: true,
-                        className: "absolute inset-x-0 bottom-0 w-full h-[34svh] z-[5]"
-                    }, void 0, false, {
-                        fileName: "[project]/components/wedding-card.jsx",
-                        lineNumber: 703,
-                        columnNumber: 9
-                    }, this)
-                ]
-            }, void 0, true, {
-                fileName: "[project]/components/wedding-card.jsx",
-                lineNumber: 679,
-                columnNumber: 7
-            }, this),
-            /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(Section, {
-                img: "/image2.jpg",
-                fallback: "linear-gradient(to bottom,#1C8C99,#0A3A4A)",
-                tone: "linear-gradient(rgba(6,36,46,.6),rgba(6,36,46,.6))",
-                className: "text-center px-6 py-16 min-h-[16rem] grid place-items-center",
-                children: /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("blockquote", {
-                    className: "rise max-w-2xl mx-auto",
+                    lineNumber: 954,
+                    columnNumber: 9
+                }, this),
+                /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(SideRail, {}, void 0, false, {
+                    fileName: "[project]/components/wedding-card.jsx",
+                    lineNumber: 955,
+                    columnNumber: 9
+                }, this),
+                /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(MusicButton, {
+                    audioRef: audio
+                }, void 0, false, {
+                    fileName: "[project]/components/wedding-card.jsx",
+                    lineNumber: 956,
+                    columnNumber: 9
+                }, this),
+                /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(Section, {
+                    id: "hero",
+                    img: "/image1.jpg",
+                    zoom: true,
+                    eager: true,
+                    motes: "dust",
+                    rays: true,
+                    fallback: "linear-gradient(to bottom,#F6D9A0,#9ADBD6 60%,#1C8C99)",
+                    tone: "linear-gradient(to bottom,rgba(6,36,46,.6),rgba(6,36,46,.2) 45%,rgba(6,36,46,.55))",
+                    className: "min-h-[100svh] flex flex-col items-center justify-center text-center px-5 pt-28 pb-[32svh]",
                     children: [
-                        /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("p", {
-                            className: "italic text-2xl sm:text-3xl shadow-t",
+                        /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("div", {
+                            className: "relative z-10 flex flex-col items-center w-full max-w-3xl",
                             children: [
-                                "“",
-                                BLESSINGS[quote][0],
-                                "”"
-                            ]
-                        }, void 0, true, {
-                            fileName: "[project]/components/wedding-card.jsx",
-                            lineNumber: 714,
-                            columnNumber: 11
-                        }, this),
-                        /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("footer", {
-                            className: "mt-3 text-[#F7E7BE]",
-                            children: BLESSINGS[quote][1]
-                        }, void 0, false, {
-                            fileName: "[project]/components/wedding-card.jsx",
-                            lineNumber: 715,
-                            columnNumber: 11
-                        }, this)
-                    ]
-                }, quote, true, {
-                    fileName: "[project]/components/wedding-card.jsx",
-                    lineNumber: 713,
-                    columnNumber: 9
-                }, this)
-            }, void 0, false, {
-                fileName: "[project]/components/wedding-card.jsx",
-                lineNumber: 707,
-                columnNumber: 7
-            }, this),
-            /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(Section, {
-                id: "countdown",
-                img: "/image3.jpg",
-                caustics: true,
-                fallback: "linear-gradient(to bottom,#1C8C99,#0A3A4A)",
-                tone: "linear-gradient(to bottom,rgba(6,36,46,.5),rgba(6,36,46,.7))",
-                className: "text-center px-5 py-24",
-                children: [
-                    /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(Reveal, {
-                        children: /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("h2", {
-                            className: "display text-2xl sm:text-3xl mb-10 shadow-t",
-                            children: "Until we say “I do”"
-                        }, void 0, false, {
-                            fileName: "[project]/components/wedding-card.jsx",
-                            lineNumber: 728,
-                            columnNumber: 17
-                        }, this)
-                    }, void 0, false, {
-                        fileName: "[project]/components/wedding-card.jsx",
-                        lineNumber: 728,
-                        columnNumber: 9
-                    }, this),
-                    /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(Reveal, {
-                        delay: 150,
-                        children: /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(Countdown, {}, void 0, false, {
-                            fileName: "[project]/components/wedding-card.jsx",
-                            lineNumber: 729,
-                            columnNumber: 29
-                        }, this)
-                    }, void 0, false, {
-                        fileName: "[project]/components/wedding-card.jsx",
-                        lineNumber: 729,
-                        columnNumber: 9
-                    }, this),
-                    /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("button", {
-                        onClick: ()=>{
-                            setWish(true);
-                            burst(0.7);
-                            setTimeout(()=>setWish(false), 3500);
-                        },
-                        className: "glass heartbeat mt-10 w-16 h-16 rounded-full inline-grid place-items-center",
-                        "aria-label": "Make a wish for the couple",
-                        children: /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(__TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$lucide$2d$react$2f$dist$2f$esm$2f$icons$2f$heart$2e$mjs__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__$3c$export__default__as__Heart$3e$__["Heart"], {
-                            className: "w-7 h-7",
-                            fill: "currentColor"
-                        }, void 0, false, {
-                            fileName: "[project]/components/wedding-card.jsx",
-                            lineNumber: 735,
-                            columnNumber: 11
-                        }, this)
-                    }, void 0, false, {
-                        fileName: "[project]/components/wedding-card.jsx",
-                        lineNumber: 730,
-                        columnNumber: 9
-                    }, this),
-                    /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("p", {
-                        className: "italic min-h-[2rem] mt-3 shadow-t",
-                        "aria-live": "polite",
-                        children: wish ? "Sachin will hold Sruthy’s hand when the day arrives." : "Tap the heart"
-                    }, void 0, false, {
-                        fileName: "[project]/components/wedding-card.jsx",
-                        lineNumber: 737,
-                        columnNumber: 9
-                    }, this)
-                ]
-            }, void 0, true, {
-                fileName: "[project]/components/wedding-card.jsx",
-                lineNumber: 720,
-                columnNumber: 7
-            }, this),
-            /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(Section, {
-                id: "details",
-                img: "/image4.jpg",
-                motes: "dust",
-                fallback: "linear-gradient(to bottom,#0A3A4A,#C98F5B)",
-                tone: "linear-gradient(to bottom,rgba(6,36,46,.65),rgba(40,22,8,.4) 50%,rgba(6,36,46,.7))",
-                className: "px-5 py-24 text-center",
-                children: [
-                    /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(Reveal, {
-                        children: /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("h2", {
-                            className: "display foil text-3xl sm:text-4xl mb-12",
-                            children: "The celebration"
-                        }, void 0, false, {
-                            fileName: "[project]/components/wedding-card.jsx",
-                            lineNumber: 751,
-                            columnNumber: 17
-                        }, this)
-                    }, void 0, false, {
-                        fileName: "[project]/components/wedding-card.jsx",
-                        lineNumber: 751,
-                        columnNumber: 9
-                    }, this),
-                    /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("div", {
-                        className: "grid md:grid-cols-2 gap-8 sm:gap-10 max-w-4xl mx-auto",
-                        children: [
-                            "The marriage ceremony",
-                            "The wedding reception"
-                        ].map((title, i)=>/*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(Reveal, {
-                                delay: i * 180,
-                                children: /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(Tilt, {
-                                    className: "arch px-8 pt-20 pb-10",
+                                /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(Coordinates, {
+                                    className: "mb-8"
+                                }, void 0, false, {
+                                    fileName: "[project]/components/wedding-card.jsx",
+                                    lineNumber: 971,
+                                    columnNumber: 13
+                                }, this),
+                                /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("p", {
+                                    ...f1,
+                                    className: `${f1.className} italic text-lg sm:text-xl shadow-t`,
+                                    children: "In God's eternal grace and love"
+                                }, void 0, false, {
+                                    fileName: "[project]/components/wedding-card.jsx",
+                                    lineNumber: 972,
+                                    columnNumber: 13
+                                }, this),
+                                /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("h1", {
+                                    ...f2,
+                                    className: `${f2.className} display foil foil-live text-[clamp(2.4rem,9vw,5.5rem)] leading-tight my-4`,
+                                    children: "Sachin & Sruthy"
+                                }, void 0, false, {
+                                    fileName: "[project]/components/wedding-card.jsx",
+                                    lineNumber: 973,
+                                    columnNumber: 13
+                                }, this),
+                                /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("p", {
+                                    ...f3,
+                                    className: `${f3.className} text-xl sm:text-2xl max-w-xl leading-relaxed shadow-t`,
+                                    children: "Together with our families, we joyfully invite you to witness our marriage and share in our happiness."
+                                }, void 0, false, {
+                                    fileName: "[project]/components/wedding-card.jsx",
+                                    lineNumber: 976,
+                                    columnNumber: 13
+                                }, this),
+                                /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("p", {
+                                    ...f4,
+                                    className: `${f4.className} mt-6 text-lg sm:text-xl text-[#F7E7BE] shadow-t`,
                                     children: [
-                                        /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("h3", {
-                                            className: "text-2xl sm:text-3xl font-bold mb-3",
-                                            children: title
-                                        }, void 0, false, {
-                                            fileName: "[project]/components/wedding-card.jsx",
-                                            lineNumber: 756,
-                                            columnNumber: 17
-                                        }, this),
-                                        /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("p", {
-                                            children: "Monday, 18 January 2027 at 11:00 AM"
-                                        }, void 0, false, {
-                                            fileName: "[project]/components/wedding-card.jsx",
-                                            lineNumber: 757,
-                                            columnNumber: 17
-                                        }, this),
-                                        /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("p", {
-                                            className: "mt-3 italic",
+                                        "Monday, 18 January 2027 · 11:00 AM",
+                                        /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("span", {
+                                            className: "block text-base sm:text-lg text-white/90 italic",
                                             children: VENUE
                                         }, void 0, false, {
                                             fileName: "[project]/components/wedding-card.jsx",
-                                            lineNumber: 758,
-                                            columnNumber: 17
+                                            lineNumber: 981,
+                                            columnNumber: 15
                                         }, this)
                                     ]
                                 }, void 0, true, {
                                     fileName: "[project]/components/wedding-card.jsx",
-                                    lineNumber: 755,
-                                    columnNumber: 15
+                                    lineNumber: 979,
+                                    columnNumber: 13
                                 }, this)
-                            }, title, false, {
-                                fileName: "[project]/components/wedding-card.jsx",
-                                lineNumber: 754,
-                                columnNumber: 13
-                            }, this))
-                    }, void 0, false, {
-                        fileName: "[project]/components/wedding-card.jsx",
-                        lineNumber: 752,
-                        columnNumber: 9
-                    }, this),
-                    /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("button", {
-                        onClick: saveDate,
-                        className: "btn mt-12",
-                        children: [
-                            /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(__TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$lucide$2d$react$2f$dist$2f$esm$2f$icons$2f$calendar$2d$plus$2e$mjs__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__$3c$export__default__as__CalendarPlus$3e$__["CalendarPlus"], {
-                                className: "w-5 h-5"
-                            }, void 0, false, {
-                                fileName: "[project]/components/wedding-card.jsx",
-                                lineNumber: 764,
-                                columnNumber: 11
-                            }, this),
-                            " Add to calendar"
-                        ]
-                    }, void 0, true, {
-                        fileName: "[project]/components/wedding-card.jsx",
-                        lineNumber: 763,
-                        columnNumber: 9
-                    }, this)
-                ]
-            }, void 0, true, {
-                fileName: "[project]/components/wedding-card.jsx",
-                lineNumber: 743,
-                columnNumber: 7
-            }, this),
-            /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(Section, {
-                id: "families",
-                img: "/image5.jpg",
-                motes: "dust",
-                fallback: "linear-gradient(to bottom,#C98F5B,#EAD9B0)",
-                tone: "linear-gradient(to bottom,rgba(40,22,8,.6),rgba(40,22,8,.45),rgba(40,22,8,.65))",
-                className: "px-5 py-24 text-center",
-                children: [
-                    /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(Reveal, {
-                        children: /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("h2", {
-                            className: "display foil text-3xl sm:text-4xl mb-12",
-                            children: "Our families"
+                            ]
+                        }, void 0, true, {
+                            fileName: "[project]/components/wedding-card.jsx",
+                            lineNumber: 970,
+                            columnNumber: 11
+                        }, this),
+                        fx && /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(ShaderCanvas, {
+                            frag: OCEAN,
+                            interactive: true,
+                            scale: 0.7,
+                            className: "absolute inset-x-0 bottom-0 w-full h-[34svh] z-[5]"
                         }, void 0, false, {
                             fileName: "[project]/components/wedding-card.jsx",
-                            lineNumber: 777,
-                            columnNumber: 17
+                            lineNumber: 984,
+                            columnNumber: 18
                         }, this)
-                    }, void 0, false, {
+                    ]
+                }, void 0, true, {
+                    fileName: "[project]/components/wedding-card.jsx",
+                    lineNumber: 959,
+                    columnNumber: 9
+                }, this),
+                /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(Section, {
+                    img: "/image2.jpg",
+                    fallback: "linear-gradient(to bottom,#1C8C99,#0A3A4A)",
+                    tone: "linear-gradient(rgba(6,36,46,.6),rgba(6,36,46,.6))",
+                    className: "text-center px-6 py-16 min-h-[16rem] grid place-items-center",
+                    children: /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(Blessings, {}, void 0, false, {
                         fileName: "[project]/components/wedding-card.jsx",
-                        lineNumber: 777,
-                        columnNumber: 9
-                    }, this),
-                    /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("div", {
-                        className: "grid md:grid-cols-2 gap-8 sm:gap-10 max-w-4xl mx-auto",
-                        children: FAMILIES.map((f, i)=>/*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(Reveal, {
-                                delay: i * 180,
-                                children: /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(Tilt, {
-                                    className: "rounded-[2.5rem] p-8 sm:p-10",
-                                    children: [
-                                        /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("p", {
-                                            className: "italic text-[#9ADBD6]",
-                                            children: f.side
-                                        }, void 0, false, {
-                                            fileName: "[project]/components/wedding-card.jsx",
-                                            lineNumber: 782,
-                                            columnNumber: 17
-                                        }, this),
-                                        /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("h3", {
-                                            className: "text-2xl sm:text-3xl font-bold my-2",
-                                            children: f.name
-                                        }, void 0, false, {
-                                            fileName: "[project]/components/wedding-card.jsx",
-                                            lineNumber: 783,
-                                            columnNumber: 17
-                                        }, this),
-                                        /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("p", {
-                                            children: f.line
-                                        }, void 0, false, {
-                                            fileName: "[project]/components/wedding-card.jsx",
-                                            lineNumber: 784,
-                                            columnNumber: 17
-                                        }, this),
-                                        /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("p", {
-                                            className: "mt-3 italic",
-                                            children: f.siblings
-                                        }, void 0, false, {
-                                            fileName: "[project]/components/wedding-card.jsx",
-                                            lineNumber: 785,
-                                            columnNumber: 17
-                                        }, this)
-                                    ]
-                                }, void 0, true, {
-                                    fileName: "[project]/components/wedding-card.jsx",
-                                    lineNumber: 781,
-                                    columnNumber: 15
-                                }, this)
-                            }, f.name, false, {
-                                fileName: "[project]/components/wedding-card.jsx",
-                                lineNumber: 780,
-                                columnNumber: 13
-                            }, this))
-                    }, void 0, false, {
-                        fileName: "[project]/components/wedding-card.jsx",
-                        lineNumber: 778,
-                        columnNumber: 9
+                        lineNumber: 994,
+                        columnNumber: 11
                     }, this)
-                ]
-            }, void 0, true, {
-                fileName: "[project]/components/wedding-card.jsx",
-                lineNumber: 769,
-                columnNumber: 7
-            }, this),
-            /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(Section, {
-                id: "location",
-                img: "/image6.jpg",
-                fallback: "linear-gradient(to bottom,#EAD9B0,#1C8C99)",
-                tone: "linear-gradient(to bottom,rgba(6,36,46,.6),rgba(6,36,46,.5),rgba(6,36,46,.7))",
-                className: "px-5 py-24 text-center",
-                children: /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("div", {
-                    className: "max-w-4xl mx-auto",
+                }, void 0, false, {
+                    fileName: "[project]/components/wedding-card.jsx",
+                    lineNumber: 988,
+                    columnNumber: 9
+                }, this),
+                /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(Section, {
+                    id: "countdown",
+                    img: "/image3.jpg",
+                    caustics: true,
+                    fallback: "linear-gradient(to bottom,#1C8C99,#0A3A4A)",
+                    tone: "linear-gradient(to bottom,rgba(6,36,46,.5),rgba(6,36,46,.7))",
+                    className: "text-center px-5 py-24",
                     children: [
                         /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(Reveal, {
                             children: /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("h2", {
-                                className: "display foil text-3xl sm:text-4xl mb-10",
-                                children: "Find your way"
+                                className: "display text-2xl sm:text-3xl mb-10 shadow-t",
+                                children: "Until we say “I do”"
                             }, void 0, false, {
                                 fileName: "[project]/components/wedding-card.jsx",
-                                lineNumber: 801,
+                                lineNumber: 1006,
                                 columnNumber: 19
                             }, this)
                         }, void 0, false, {
                             fileName: "[project]/components/wedding-card.jsx",
-                            lineNumber: 801,
+                            lineNumber: 1006,
                             columnNumber: 11
                         }, this),
                         /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(Reveal, {
-                            delay: 150,
-                            children: /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("div", {
-                                className: "glass rounded-[2.5rem] p-3 sm:p-4",
-                                children: /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("iframe", {
-                                    title: "Wedding venue map",
-                                    className: "w-full h-72 sm:h-80 rounded-[2rem] border-0",
-                                    loading: "lazy",
-                                    src: `https://maps.google.com/maps?q=${MAP_Q}&z=15&output=embed`
-                                }, void 0, false, {
-                                    fileName: "[project]/components/wedding-card.jsx",
-                                    lineNumber: 804,
-                                    columnNumber: 15
-                                }, this)
-                            }, void 0, false, {
+                            delay: 120,
+                            children: /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(Countdown, {}, void 0, false, {
                                 fileName: "[project]/components/wedding-card.jsx",
-                                lineNumber: 803,
-                                columnNumber: 13
+                                lineNumber: 1007,
+                                columnNumber: 31
                             }, this)
                         }, void 0, false, {
                             fileName: "[project]/components/wedding-card.jsx",
-                            lineNumber: 802,
+                            lineNumber: 1007,
                             columnNumber: 11
                         }, this),
-                        /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("a", {
-                            href: `https://maps.google.com/?q=${MAP_Q}`,
-                            target: "_blank",
-                            rel: "noopener noreferrer",
-                            className: "btn mt-8",
-                            children: [
-                                /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(__TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$lucide$2d$react$2f$dist$2f$esm$2f$icons$2f$map$2d$pin$2e$mjs__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__$3c$export__default__as__MapPin$3e$__["MapPin"], {
-                                    className: "w-5 h-5"
-                                }, void 0, false, {
-                                    fileName: "[project]/components/wedding-card.jsx",
-                                    lineNumber: 808,
-                                    columnNumber: 13
-                                }, this),
-                                " Open in Google Maps"
-                            ]
-                        }, void 0, true, {
+                        /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(WishHeart, {}, void 0, false, {
                             fileName: "[project]/components/wedding-card.jsx",
-                            lineNumber: 807,
+                            lineNumber: 1008,
                             columnNumber: 11
                         }, this)
                     ]
                 }, void 0, true, {
                     fileName: "[project]/components/wedding-card.jsx",
-                    lineNumber: 800,
+                    lineNumber: 998,
+                    columnNumber: 9
+                }, this),
+                /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(Section, {
+                    id: "details",
+                    img: "/image4.jpg",
+                    motes: "dust",
+                    fallback: "linear-gradient(to bottom,#0A3A4A,#C98F5B)",
+                    tone: "linear-gradient(to bottom,rgba(6,36,46,.65),rgba(40,22,8,.4) 50%,rgba(6,36,46,.7))",
+                    className: "px-5 py-24 text-center",
+                    children: [
+                        /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(Reveal, {
+                            children: /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("h2", {
+                                className: "display foil text-3xl sm:text-4xl mb-12",
+                                children: "The celebration"
+                            }, void 0, false, {
+                                fileName: "[project]/components/wedding-card.jsx",
+                                lineNumber: 1020,
+                                columnNumber: 19
+                            }, this)
+                        }, void 0, false, {
+                            fileName: "[project]/components/wedding-card.jsx",
+                            lineNumber: 1020,
+                            columnNumber: 11
+                        }, this),
+                        /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("div", {
+                            className: "grid md:grid-cols-2 gap-8 sm:gap-10 max-w-4xl mx-auto",
+                            children: [
+                                "The marriage ceremony",
+                                "The wedding reception"
+                            ].map((title, i)=>/*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(Reveal, {
+                                    delay: i * 140,
+                                    children: /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(Tilt, {
+                                        className: "arch px-8 pt-20 pb-10",
+                                        children: [
+                                            /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("h3", {
+                                                className: "text-2xl sm:text-3xl font-bold mb-3",
+                                                children: title
+                                            }, void 0, false, {
+                                                fileName: "[project]/components/wedding-card.jsx",
+                                                lineNumber: 1025,
+                                                columnNumber: 19
+                                            }, this),
+                                            /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("p", {
+                                                children: "Monday, 18 January 2027 at 11:00 AM"
+                                            }, void 0, false, {
+                                                fileName: "[project]/components/wedding-card.jsx",
+                                                lineNumber: 1026,
+                                                columnNumber: 19
+                                            }, this),
+                                            /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("p", {
+                                                className: "mt-3 italic",
+                                                children: VENUE
+                                            }, void 0, false, {
+                                                fileName: "[project]/components/wedding-card.jsx",
+                                                lineNumber: 1027,
+                                                columnNumber: 19
+                                            }, this)
+                                        ]
+                                    }, void 0, true, {
+                                        fileName: "[project]/components/wedding-card.jsx",
+                                        lineNumber: 1024,
+                                        columnNumber: 17
+                                    }, this)
+                                }, title, false, {
+                                    fileName: "[project]/components/wedding-card.jsx",
+                                    lineNumber: 1023,
+                                    columnNumber: 15
+                                }, this))
+                        }, void 0, false, {
+                            fileName: "[project]/components/wedding-card.jsx",
+                            lineNumber: 1021,
+                            columnNumber: 11
+                        }, this),
+                        /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("button", {
+                            onClick: saveDate,
+                            className: "btn mt-12",
+                            children: [
+                                /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(__TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$lucide$2d$react$2f$dist$2f$esm$2f$icons$2f$calendar$2d$plus$2e$mjs__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__$3c$export__default__as__CalendarPlus$3e$__["CalendarPlus"], {
+                                    className: "w-5 h-5"
+                                }, void 0, false, {
+                                    fileName: "[project]/components/wedding-card.jsx",
+                                    lineNumber: 1033,
+                                    columnNumber: 13
+                                }, this),
+                                " Add to calendar"
+                            ]
+                        }, void 0, true, {
+                            fileName: "[project]/components/wedding-card.jsx",
+                            lineNumber: 1032,
+                            columnNumber: 11
+                        }, this)
+                    ]
+                }, void 0, true, {
+                    fileName: "[project]/components/wedding-card.jsx",
+                    lineNumber: 1012,
+                    columnNumber: 9
+                }, this),
+                /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(Section, {
+                    id: "families",
+                    img: "/image5.jpg",
+                    motes: "dust",
+                    fallback: "linear-gradient(to bottom,#C98F5B,#EAD9B0)",
+                    tone: "linear-gradient(to bottom,rgba(40,22,8,.6),rgba(40,22,8,.45),rgba(40,22,8,.65))",
+                    className: "px-5 py-24 text-center",
+                    children: [
+                        /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(Reveal, {
+                            children: /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("h2", {
+                                className: "display foil text-3xl sm:text-4xl mb-12",
+                                children: "Our families"
+                            }, void 0, false, {
+                                fileName: "[project]/components/wedding-card.jsx",
+                                lineNumber: 1046,
+                                columnNumber: 19
+                            }, this)
+                        }, void 0, false, {
+                            fileName: "[project]/components/wedding-card.jsx",
+                            lineNumber: 1046,
+                            columnNumber: 11
+                        }, this),
+                        /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("div", {
+                            className: "grid md:grid-cols-2 gap-8 sm:gap-10 max-w-4xl mx-auto",
+                            children: FAMILIES.map((f, i)=>/*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(Reveal, {
+                                    delay: i * 140,
+                                    children: /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(Tilt, {
+                                        className: "rounded-[2.5rem] p-8 sm:p-10",
+                                        children: [
+                                            /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("p", {
+                                                className: "italic text-[#9ADBD6]",
+                                                children: f.side
+                                            }, void 0, false, {
+                                                fileName: "[project]/components/wedding-card.jsx",
+                                                lineNumber: 1051,
+                                                columnNumber: 19
+                                            }, this),
+                                            /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("h3", {
+                                                className: "text-2xl sm:text-3xl font-bold my-2",
+                                                children: f.name
+                                            }, void 0, false, {
+                                                fileName: "[project]/components/wedding-card.jsx",
+                                                lineNumber: 1052,
+                                                columnNumber: 19
+                                            }, this),
+                                            /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("p", {
+                                                children: f.line
+                                            }, void 0, false, {
+                                                fileName: "[project]/components/wedding-card.jsx",
+                                                lineNumber: 1053,
+                                                columnNumber: 19
+                                            }, this),
+                                            /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("p", {
+                                                className: "mt-3 italic",
+                                                children: f.siblings
+                                            }, void 0, false, {
+                                                fileName: "[project]/components/wedding-card.jsx",
+                                                lineNumber: 1054,
+                                                columnNumber: 19
+                                            }, this)
+                                        ]
+                                    }, void 0, true, {
+                                        fileName: "[project]/components/wedding-card.jsx",
+                                        lineNumber: 1050,
+                                        columnNumber: 17
+                                    }, this)
+                                }, f.name, false, {
+                                    fileName: "[project]/components/wedding-card.jsx",
+                                    lineNumber: 1049,
+                                    columnNumber: 15
+                                }, this))
+                        }, void 0, false, {
+                            fileName: "[project]/components/wedding-card.jsx",
+                            lineNumber: 1047,
+                            columnNumber: 11
+                        }, this)
+                    ]
+                }, void 0, true, {
+                    fileName: "[project]/components/wedding-card.jsx",
+                    lineNumber: 1038,
+                    columnNumber: 9
+                }, this),
+                /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(Section, {
+                    id: "location",
+                    img: "/image6.jpg",
+                    fallback: "linear-gradient(to bottom,#EAD9B0,#1C8C99)",
+                    tone: "linear-gradient(to bottom,rgba(6,36,46,.6),rgba(6,36,46,.5),rgba(6,36,46,.7))",
+                    className: "px-5 py-24 text-center",
+                    children: /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("div", {
+                        className: "max-w-4xl mx-auto",
+                        children: [
+                            /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(Reveal, {
+                                children: /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("h2", {
+                                    className: "display foil text-3xl sm:text-4xl mb-10",
+                                    children: "Find your way"
+                                }, void 0, false, {
+                                    fileName: "[project]/components/wedding-card.jsx",
+                                    lineNumber: 1070,
+                                    columnNumber: 21
+                                }, this)
+                            }, void 0, false, {
+                                fileName: "[project]/components/wedding-card.jsx",
+                                lineNumber: 1070,
+                                columnNumber: 13
+                            }, this),
+                            /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(Reveal, {
+                                delay: 120,
+                                children: /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("div", {
+                                    className: "glass rounded-[2.5rem] p-3 sm:p-4",
+                                    children: /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("iframe", {
+                                        title: "Wedding venue map",
+                                        className: "w-full h-72 sm:h-80 rounded-[2rem] border-0",
+                                        loading: "lazy",
+                                        src: `https://maps.google.com/maps?q=${MAP_Q}&z=15&output=embed`
+                                    }, void 0, false, {
+                                        fileName: "[project]/components/wedding-card.jsx",
+                                        lineNumber: 1073,
+                                        columnNumber: 17
+                                    }, this)
+                                }, void 0, false, {
+                                    fileName: "[project]/components/wedding-card.jsx",
+                                    lineNumber: 1072,
+                                    columnNumber: 15
+                                }, this)
+                            }, void 0, false, {
+                                fileName: "[project]/components/wedding-card.jsx",
+                                lineNumber: 1071,
+                                columnNumber: 13
+                            }, this),
+                            /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("a", {
+                                href: `https://maps.google.com/?q=${MAP_Q}`,
+                                target: "_blank",
+                                rel: "noopener noreferrer",
+                                className: "btn mt-8",
+                                children: [
+                                    /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(__TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$lucide$2d$react$2f$dist$2f$esm$2f$icons$2f$map$2d$pin$2e$mjs__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__$3c$export__default__as__MapPin$3e$__["MapPin"], {
+                                        className: "w-5 h-5"
+                                    }, void 0, false, {
+                                        fileName: "[project]/components/wedding-card.jsx",
+                                        lineNumber: 1077,
+                                        columnNumber: 15
+                                    }, this),
+                                    " Open in Google Maps"
+                                ]
+                            }, void 0, true, {
+                                fileName: "[project]/components/wedding-card.jsx",
+                                lineNumber: 1076,
+                                columnNumber: 13
+                            }, this)
+                        ]
+                    }, void 0, true, {
+                        fileName: "[project]/components/wedding-card.jsx",
+                        lineNumber: 1069,
+                        columnNumber: 11
+                    }, this)
+                }, void 0, false, {
+                    fileName: "[project]/components/wedding-card.jsx",
+                    lineNumber: 1062,
+                    columnNumber: 9
+                }, this),
+                /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(Section, {
+                    img: "/image7.jpg",
+                    motes: "stars",
+                    fallback: "linear-gradient(to bottom,#0A3A4A,#06242E)",
+                    tone: "linear-gradient(rgba(6,36,46,.7),rgba(6,36,46,.85))",
+                    className: "text-center py-16 px-5",
+                    children: [
+                        /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("p", {
+                            className: "display foil text-2xl",
+                            children: "Sachin & Sruthy"
+                        }, void 0, false, {
+                            fileName: "[project]/components/wedding-card.jsx",
+                            lineNumber: 1090,
+                            columnNumber: 11
+                        }, this),
+                        /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("p", {
+                            className: "italic shadow-t mt-1",
+                            children: "With love, we await you."
+                        }, void 0, false, {
+                            fileName: "[project]/components/wedding-card.jsx",
+                            lineNumber: 1091,
+                            columnNumber: 11
+                        }, this),
+                        /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("p", {
+                            className: "text-sm text-[#9ADBD6] mt-3 tabular-nums",
+                            children: COORDS
+                        }, void 0, false, {
+                            fileName: "[project]/components/wedding-card.jsx",
+                            lineNumber: 1092,
+                            columnNumber: 11
+                        }, this)
+                    ]
+                }, void 0, true, {
+                    fileName: "[project]/components/wedding-card.jsx",
+                    lineNumber: 1083,
                     columnNumber: 9
                 }, this)
-            }, void 0, false, {
-                fileName: "[project]/components/wedding-card.jsx",
-                lineNumber: 793,
-                columnNumber: 7
-            }, this),
-            /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])(Section, {
-                img: "/image7.jpg",
-                motes: "stars",
-                fallback: "linear-gradient(to bottom,#0A3A4A,#06242E)",
-                tone: "linear-gradient(rgba(6,36,46,.7),rgba(6,36,46,.85))",
-                className: "text-center py-16 px-5",
-                children: [
-                    /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("p", {
-                        className: "display foil text-2xl",
-                        children: "Sachin & Sruthy"
-                    }, void 0, false, {
-                        fileName: "[project]/components/wedding-card.jsx",
-                        lineNumber: 821,
-                        columnNumber: 9
-                    }, this),
-                    /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("p", {
-                        className: "italic shadow-t mt-1",
-                        children: "With love, we await you."
-                    }, void 0, false, {
-                        fileName: "[project]/components/wedding-card.jsx",
-                        lineNumber: 822,
-                        columnNumber: 9
-                    }, this),
-                    /*#__PURE__*/ (0, __TURBOPACK__imported__module__$5b$project$5d2f$node_modules$2f$next$2f$dist$2f$server$2f$route$2d$modules$2f$app$2d$page$2f$vendored$2f$ssr$2f$react$2d$jsx$2d$dev$2d$runtime$2e$js__$5b$app$2d$ssr$5d$__$28$ecmascript$29$__["jsxDEV"])("p", {
-                        className: "text-sm text-[#9ADBD6] mt-3 tabular-nums",
-                        children: COORDS
-                    }, void 0, false, {
-                        fileName: "[project]/components/wedding-card.jsx",
-                        lineNumber: 823,
-                        columnNumber: 9
-                    }, this)
-                ]
-            }, void 0, true, {
-                fileName: "[project]/components/wedding-card.jsx",
-                lineNumber: 814,
-                columnNumber: 7
-            }, this)
-        ]
-    }, void 0, true, {
+            ]
+        }, void 0, true, {
+            fileName: "[project]/components/wedding-card.jsx",
+            lineNumber: 937,
+            columnNumber: 7
+        }, this)
+    }, void 0, false, {
         fileName: "[project]/components/wedding-card.jsx",
-        lineNumber: 598,
+        lineNumber: 936,
         columnNumber: 5
     }, this);
 }
