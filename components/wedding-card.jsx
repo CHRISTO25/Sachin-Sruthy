@@ -493,13 +493,13 @@ function Frond({ side = "left", sw = "8s", dl = "0s", w = "clamp(240px,44vw,600p
   return (
     <div className="absolute" style={{ top, [right ? "right" : "left"]: "-2%", width: w, transform: right ? "scaleX(-1)" : undefined }}>
       <div className="frondw" style={{ "--sw": sw, "--dl": dl }}>
-        <svg viewBox="0 0 520 420" style={{ display: "block", width: "100%", overflow: "visible" }}>
+        {/* <svg viewBox="0 0 520 420" style={{ display: "block", width: "100%", overflow: "visible" }}>
           <g fill="#0A3B33" fillOpacity=".8" stroke="rgba(232,200,135,.22)" strokeWidth=".7">
             <path d={FROND_D} />
             <path d={FROND_D} transform="rotate(16) scale(.8)" />
           </g>
           <path d="M0 0Q165 30 330 230" fill="none" stroke="#0A3B33" strokeWidth="5" strokeLinecap="round" />
-        </svg>
+        </svg> */}
       </div>
     </div>
   );
