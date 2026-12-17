@@ -1214,7 +1214,7 @@ export default function WeddingCard() {
             Together with our families, we joyfully invite you to witness our marriage and share in our happiness.
           </p>
           <p {...focus(1300)} className={`${focus(1300).className} mt-6 text-lg sm:text-xl text-[#F7E7BE] shadow-t`}>
-            Monday, 18 January 2027 · 12:30 PM
+            Monday, 18 January 2027 · 11:00 AM
             <span className="block text-base sm:text-lg text-white/90 italic [overflow-wrap:anywhere]">{VENUE}</span>
           </p>
         </div>
