@@ -864,7 +864,7 @@ export default function WeddingCard() {
 
   useEffect(() => {
     live.hold = gate !== "open";
-    if (gate !== "open" || touchDevice()) return;
+    if (gate !== "open") return;
     const id = setTimeout(() => setTouring(true), 2000);
     return () => clearTimeout(id);
   }, [gate]);
@@ -965,13 +965,13 @@ export default function WeddingCard() {
       go();
       if (step >= SECTIONS.length) setTouring(false);
     }, 3200);
-    const stop = () => setTouring(false);
+    const stop = (e) => { if (!e.target.closest?.("nav")) setTouring(false); };
     window.addEventListener("wheel", stop, { passive: true });
-    window.addEventListener("touchmove", stop, { passive: true });
+    window.addEventListener("touchstart", stop, { passive: true });
     return () => {
       clearInterval(id);
       window.removeEventListener("wheel", stop);
-      window.removeEventListener("touchmove", stop);
+      window.removeEventListener("touchstart", stop);
     };
   }, [touring]);
 
