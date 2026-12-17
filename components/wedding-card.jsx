@@ -499,7 +499,7 @@ function Frond({ side = "left", sw = "8s", dl = "0s", w = "clamp(240px,44vw,600p
             <path d={FROND_D} transform="rotate(16) scale(.8)" />
           </g>
           <path d="M0 0Q165 30 330 230" fill="none" stroke="#0A3B33" strokeWidth="5" strokeLinecap="round" />
-        </svg> */}
+        </svg> */} //coconut leaves
       </div>
     </div>
   );

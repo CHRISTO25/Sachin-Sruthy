@@ -1690,7 +1690,8 @@ function Frond({ side = "left", sw = "8s", dl = "0s", w = "clamp(240px,44vw,600p
             style: {
                 "--sw": sw,
                 "--dl": dl
-            }
+            },
+            children: " //coconut leaves"
         }, void 0, false, {
             fileName: "[project]/components/wedding-card.jsx",
             lineNumber: 495,
