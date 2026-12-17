@@ -27,7 +27,7 @@ import Image from "next/image";
     - New decorations are pure CSS transform/opacity animations (GPU) and pause off screen.
 */
 
-const WEDDING = new Date("2027-01-18T12:30:00+05:30").getTime();
+const WEDDING = new Date("2027-01-18T11:00:00+05:30").getTime();
 const VENUE = "St. Mary's Metropolitan Church, Changanacherry, Kerala";
 const MAP_Q = encodeURIComponent("St. Mary's Metropolitan Church Changanacherry");
 const GOLD = ["#E8C887", "#F7E7BE", "#FFFFFF", "#9ADBD6"];
@@ -978,7 +978,7 @@ export default function WeddingCard() {
   const saveDate = () => {
     const ics = [
       "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Sachin and Sruthy//Wedding//EN", "BEGIN:VEVENT",
-      "UID:sachin-sruthy-20270118", "DTSTAMP:20261214T000000Z", "DTSTART:20270118T070000Z",
+      "UID:sachin-sruthy-20270118", "DTSTAMP:20261214T000000Z", "DTSTART:20270118T053000Z",
       "DTEND:20270118T100000Z", "SUMMARY:Wedding of Sachin and Sruthy",
       `LOCATION:${VENUE.replace(/,/g, "\\,")}`, "END:VEVENT", "END:VCALENDAR",
     ].join("\r\n");
@@ -1282,7 +1282,7 @@ export default function WeddingCard() {
             <Reveal key={title} delay={i * 180}>
               <Tilt className="arch px-6 sm:px-8 pt-16 sm:pt-20 pb-10">
                 <h3 className="text-2xl sm:text-3xl font-bold mb-3">{title}</h3>
-                <p>Monday, 18 January 2027 at 12:30 PM</p>
+                <p>Monday, 18 January 2027 at {i ? "12:30 PM" : "11:00 AM"}</p>
                 <p className="mt-3 italic">{VENUE}</p>
               </Tilt>
             </Reveal>
