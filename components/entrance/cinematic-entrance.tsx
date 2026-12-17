@@ -2,6 +2,9 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { PointerEvent as ReactPointerEvent } from 'react'
+import Image from 'next/image'
+
+const isPhone = () => window.matchMedia('(pointer: coarse)').matches
 
 type Stage = 'card' | 'untying' | 'opening' | 'fade'
 
@@ -63,7 +66,7 @@ function Shore() {
     }
     const mk = (type: number, src: string) => {
       const s = gl.createShader(type)!
-      gl.shaderSource(s, src)
+      gl.shaderSource(s, isPhone() ? src.replace('i<4', 'i<3') : src)
       gl.compileShader(s)
       return gl.getShaderParameter(s, gl.COMPILE_STATUS) ? s : null
     }
@@ -94,20 +97,24 @@ function Shore() {
     const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches
     const t0 = performance.now()
     let raf = 0
+    let drawn = 0
 
     const resize = () => {
-      const dpr = Math.min(window.devicePixelRatio || 1, 1.5)
+      const dpr = isPhone() ? 0.6 : Math.min(window.devicePixelRatio || 1, 1.5)
       canvas.width = Math.max(1, canvas.offsetWidth * dpr)
       canvas.height = Math.max(1, canvas.offsetHeight * dpr)
       gl.viewport(0, 0, canvas.width, canvas.height)
     }
     const draw = () => {
+      if (!still) raf = requestAnimationFrame(draw)
+      const now = performance.now()
+      if (isPhone() && now - drawn < 40) return
+      drawn = now
       gl.uniform2f(uR, canvas.width, canvas.height)
       gl.uniform1f(uT, (performance.now() - t0) / 1000)
       gl.clearColor(0, 0, 0, 0)
       gl.clear(gl.COLOR_BUFFER_BIT)
       gl.drawArrays(gl.TRIANGLES, 0, 3)
-      if (!still) raf = requestAnimationFrame(draw)
     }
     resize()
     draw()
@@ -126,7 +133,7 @@ function Dust() {
   useEffect(() => {
     const c = ref.current
     const ctx = c?.getContext('2d')
-    if (!c || !ctx) return
+    if (!c || !ctx || isPhone()) return
     const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches
     const P = Array.from({ length: 44 }, () => ({
       x: Math.random(), y: Math.random(), z: Math.random(), r: 1 + Math.random() * 3, ph: Math.random() * 6.28,
@@ -226,7 +233,7 @@ export function CinematicEntrance({ onStart, onComplete }: Props) {
   /* the card tilts toward the pointer (or the phone's tilt) */
   useEffect(() => {
     const el = root.current
-    if (!el) return
+    if (!el || isPhone()) return
     const set = (x: number, y: number) => {
       el.style.setProperty('--tx', x.toFixed(3))
       el.style.setProperty('--ty', y.toFixed(3))
@@ -349,10 +356,22 @@ export function CinematicEntrance({ onStart, onComplete }: Props) {
         .hint{margin:0;color:#fff;text-align:center;font-size:clamp(1rem,1vw + .8rem,1.2rem);letter-spacing:.04em;text-shadow:0 2px 14px rgba(0,0,0,.6);opacity:0;animation:ce-hint 1s 1.8s ease forwards}
         @keyframes ce-hint{to{opacity:.95}}
         .ce:not([data-stage=card]) .hint{animation:none;opacity:0;transition:opacity .4s}
+        @media (pointer:coarse){
+          .ce-photo,.ce-sun{animation:none}
+          .ce-sun{mix-blend-mode:normal}
+          .paper::before,.glare{display:none}
+          .ce-shadow,.foil{filter:none}
+          .ce-tilt{animation-name:ce-rise}
+          .ce[data-stage=opening] .rk,.ce[data-stage=fade] .rk{animation-name:ce-show}
+        }
+        @keyframes ce-rise{from{opacity:0;margin-top:3rem}}
+        @keyframes ce-show{from{opacity:0;transform:scale(1.05)}to{opacity:1}}
         @media (prefers-reduced-motion:reduce){.ce *{animation:none!important}.ce-tilt{opacity:1}.hint{opacity:.95}.rk{opacity:1}.draw{stroke-dashoffset:0;fill:#b8903b}}
       `}</style>
 
-      <img src="/image1.jpg" alt="" className="ce-photo" onError={(e) => (e.currentTarget.style.display = 'none')} />
+      <div className="ce-photo">
+        <Image src="/image1.jpg" alt="" fill priority sizes="(max-width: 700px) 150vw, 115vw" style={{ objectFit: 'cover' }} />
+      </div>
       <div className="ce-tone" />
       <div className="ce-sun" />
       <Dust />

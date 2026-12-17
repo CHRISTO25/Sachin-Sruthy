@@ -4,6 +4,7 @@ import React, { useEffect, useRef, useState } from "react";
 import confetti from "canvas-confetti";
 import { CinematicEntrance } from "@/components/entrance/cinematic-entrance";
 import { Menu, X, Play, Pause, MapPin, CalendarPlus, Mail, Heart } from "lucide-react";
+import Image from "next/image";
 
 /*
   BACKGROUND PHOTOS: put these in /public (JPG, about 1920px wide, under 400 KB each)
@@ -130,13 +131,15 @@ function engine() {
   return _engine;
 }
 
+const touchDevice = () => window.matchMedia("(pointer: coarse)").matches;
+const busy = (now) => touchDevice() && (live.hold || now - (live.scrolledAt || 0) < 150); /* rest canvases during a swipe */
 const reduced = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 /* deterministic pseudo-random so decorations never cause hydration mismatches */
 const rnd = (i, s = 1) => { const x = Math.sin(i * 127.1 + s * 311.7) * 43758.5453; return x - Math.floor(x); };
 
 const burst = (y = 0.6) =>
-  confetti({ particleCount: Q.init().pick([45, 85, 130]), spread: 110, origin: { y }, colors: GOLD, disableForReducedMotion: true });
+  confetti({ particleCount: (touchDevice() ? 40 : Q.init().pick([45, 85, 130])), spread: 110, origin: { y }, colors: GOLD, disableForReducedMotion: true });
 
 /* ---------- WebGL: shared shader plumbing ---------- */
 const VERT = "attribute vec2 a;void main(){gl_Position=vec4(a,0.,1.);}";
@@ -207,6 +210,7 @@ function ShaderCanvas({ frag, className = "", style, interactive = false, dprMax
   useEffect(() => {
     const canvas = ref.current;
     Q.init();
+    if (getComputedStyle(canvas).display === "none") return;
     const gl = canvas.getContext("webgl", { premultipliedAlpha: true, antialias: false, depth: false, stencil: false });
     if (!gl) return setFailed(true);
     const mk = (type, src) => {
@@ -259,6 +263,7 @@ function ShaderCanvas({ frag, className = "", style, interactive = false, dprMax
       }
     };
     const frame = (tg, dt, now) => {
+      if (busy(now)) return;
       const gap = slow() ? 83 : 1000 / Q.pick(fps);
       if (now - lastDraw < gap - 3) return;
       lastDraw = now;
@@ -365,6 +370,7 @@ function Motes({ variant = "dust", count = 46 }) {
       paint(performance.now() / 1000, 0);
     };
     const frame = (t, _dt, now) => {
+      if (busy(now)) return;
       const gap = slow() ? 100 : 1000 / Q.pick([20, 30, 30]);
       if (now - last < gap - 3) return;
       const dt = Math.min(0.1, (now - last) / 1000);
@@ -396,7 +402,7 @@ function Bg({ src, tone, fallback, zoom = false, priority = false }) {
   useEffect(() => {
     const im = img.current;
     if (im && im.complete && im.naturalWidth) im.classList.add("ld"); /* cached images fire onLoad before hydration */
-    if (reduced()) return;
+    if (reduced() || touchDevice()) return;
     const host = wrap.current?.parentElement;
     if (!host || !layer.current) return;
     const it = { host, layer: layer.current, dx: zoom ? 22 : 10, dy: zoom ? 12 : 6, vis: false };
@@ -412,14 +418,15 @@ function Bg({ src, tone, fallback, zoom = false, priority = false }) {
   return (
     <div ref={wrap} aria-hidden className="absolute inset-0 -z-10" style={{ background: fallback }}>
       <div ref={layer} className="absolute inset-0" style={{ transform: "scale(1.14)" }}>
-        <img
+        <Image
           ref={img}
           src={src}
           alt=""
-          loading={priority ? "eager" : "lazy"}
-          decoding="async"
+          fill
+          sizes="(max-width: 700px) 150vw, 115vw"
+          priority={priority}
           draggable={false}
-          className={`bgimg w-full h-full object-cover ${zoom ? "kenburns" : ""}`}
+          className={`bgimg object-cover ${zoom ? "kenburns" : ""}`}
           onLoad={(e) => e.currentTarget.classList.add("ld")}
           onError={(e) => (e.currentTarget.style.display = "none")}
         />
@@ -499,7 +506,7 @@ function Frond({ side = "left", sw = "8s", dl = "0s", w = "clamp(240px,44vw,600p
             <path d={FROND_D} transform="rotate(16) scale(.8)" />
           </g>
           <path d="M0 0Q165 30 330 230" fill="none" stroke="#0A3B33" strokeWidth="5" strokeLinecap="round" />
-        </svg> */} //coconut leaves
+        </svg> */}
       </div>
     </div>
   );
@@ -823,7 +830,7 @@ export default function WeddingCard() {
   /* music drives the light: an analyser feeds sun glitter, caustics and the light rays */
   const initAudio = () => {
     try {
-      if (analyser.current || !audio.current) return;
+      if (analyser.current || !audio.current || touchDevice()) return;
       const AC = window.AudioContext || window.webkitAudioContext;
       const ctx = new AC();
       const src = ctx.createMediaElementSource(audio.current);
@@ -841,7 +848,7 @@ export default function WeddingCard() {
     if (D && typeof D.requestPermission === "function") D.requestPermission().catch(() => {});
   };
   const startShow = () => {
-    askMotion();
+    if (!touchDevice()) askMotion();
     initAudio();
     audio.current?.play().catch(() => setPlaying(false));
     requestAnimationFrame(() => burst()); /* confetti after audio starts so the tap never stutters */
@@ -857,7 +864,7 @@ export default function WeddingCard() {
 
   useEffect(() => {
     live.hold = gate !== "open";
-    if (gate !== "open") return;
+    if (gate !== "open" || touchDevice()) return;
     const id = setTimeout(() => setTouring(true), 2000);
     return () => clearTimeout(id);
   }, [gate]);
@@ -878,7 +885,7 @@ export default function WeddingCard() {
   */
   useEffect(() => {
     const el = root.current;
-    const still = reduced();
+    const still = reduced() || touchDevice();
     const bins = new Uint8Array(64);
     const beatEls = el.querySelectorAll("[data-beat]");
     let sx = 0, sy = 0, shown = 0, sdirty = true;
@@ -896,7 +903,7 @@ export default function WeddingCard() {
       aim.current.x = nx;
       aim.current.y = ny;
     };
-    const onScroll = () => { hub.dirty = true; sdirty = true; };
+    const onScroll = () => { live.scrolledAt = performance.now(); hub.dirty = true; sdirty = true; };
 
     const step = () => {
       if (!still) {
@@ -1108,6 +1115,19 @@ export default function WeddingCard() {
         .shoot{position:absolute;left:var(--x);top:var(--y);width:110px;height:1.5px;background:linear-gradient(90deg,transparent,#fff);opacity:0;animation:shoot var(--d) ease-out infinite;animation-delay:var(--dl)}
         @keyframes shoot{0%{opacity:0;transform:translate3d(0,0,0) rotate(24deg)}1.5%{opacity:1}7%{opacity:0;transform:translate3d(240px,108px,0) rotate(24deg)}100%{opacity:0;transform:translate3d(240px,108px,0) rotate(24deg)}}
 
+        @media (pointer:coarse){
+          .shore .glass,.shore .scrim{-webkit-backdrop-filter:none;backdrop-filter:none}
+          .shore .glass{background:linear-gradient(145deg,rgba(60,120,130,.5),rgba(10,52,64,.45))}
+          .shore .scrim{background:rgba(6,36,46,.88)}
+          .shore .grain,.shore .mbs{display:none}
+          .shore .kenburns,.shore .foil,.shore .rays{animation:none}
+          .shore .foil{background-position:30% 0}
+          .shore .reveal{filter:none}
+          .shore .focus-in{animation-name:focusm}
+          .shore iframe{pointer-events:none} /* swipes scroll the page, not the map */
+        }
+        @keyframes focusm{from{opacity:0;transform:scale(1.04)}}
+
         /* ---------- responsive ---------- */
         @media (max-height:540px) and (orientation:landscape){.hero{padding-top:5rem!important;padding-bottom:22svh!important}}
         @media (max-width:380px){.shore{font-size:1rem}}
@@ -1119,7 +1139,7 @@ export default function WeddingCard() {
         ref={audio}
         src="/music.mp3"
         loop
-        preload="metadata"
+        preload="none"
         onPlay={() => { setPlaying(true); actx.current?.resume?.(); }}
         onPause={() => setPlaying(false)}
       />
@@ -1193,7 +1213,7 @@ export default function WeddingCard() {
             Together with our families, we joyfully invite you to witness our marriage and share in our happiness.
           </p>
           <p {...focus(1300)} className={`${focus(1300).className} mt-6 text-lg sm:text-xl text-[#F7E7BE] shadow-t`}>
-            Monday, 18 January 2027 · 11:00 AM
+            Monday, 18 January 2027 · 12:30 PM
             <span className="block text-base sm:text-lg text-white/90 italic [overflow-wrap:anywhere]">{VENUE}</span>
           </p>
         </div>
@@ -1261,7 +1281,7 @@ export default function WeddingCard() {
             <Reveal key={title} delay={i * 180}>
               <Tilt className="arch px-6 sm:px-8 pt-16 sm:pt-20 pb-10">
                 <h3 className="text-2xl sm:text-3xl font-bold mb-3">{title}</h3>
-                <p>Monday, 18 January 2027 at 11:00 AM</p>
+                <p>Monday, 18 January 2027 at 12:30 PM</p>
                 <p className="mt-3 italic">{VENUE}</p>
               </Tilt>
             </Reveal>
