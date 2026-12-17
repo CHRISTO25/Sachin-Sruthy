@@ -27,7 +27,7 @@ import Image from "next/image";
     - New decorations are pure CSS transform/opacity animations (GPU) and pause off screen.
 */
 
-const WEDDING = new Date("2027-01-18T11:00:00+05:30").getTime();
+const WEDDING = new Date("2027-01-18T12:30:00+05:30").getTime();
 const VENUE = "St. Mary's Metropolitan Church, Changanacherry, Kerala";
 const MAP_Q = encodeURIComponent("St. Mary's Metropolitan Church Changanacherry");
 const GOLD = ["#E8C887", "#F7E7BE", "#FFFFFF", "#9ADBD6"];
@@ -697,7 +697,7 @@ function Tilt({ children, className = "" }) {
     e.currentTarget.style.transform = "";
   };
   return (
-    <div onPointerMove={move} onPointerLeave={leave} className={`glass glare ${className}`}>
+    <div onPointerMove={move} onPointerLeave={leave} className={`relative glass glare ${className}`}>
       {children}
     </div>
   );
@@ -803,7 +803,7 @@ function Note() {
       </button>
       {open && (
         <div role="dialog" aria-label="A note from Sachin and Sruthy" onClick={() => setOpen(false)} className="scrim fixed inset-0 z-[90] grid place-items-center p-5">
-          <div onClick={(e) => e.stopPropagation()} className="unroll glass arch max-w-sm w-full px-8 pt-16 pb-10 text-center">
+          <div onClick={(e) => e.stopPropagation()} className="unroll glass arch note max-w-sm w-full max-h-[calc(100svh-2.5rem)] overflow-y-auto px-6 pt-14 pb-8 sm:px-8 sm:pt-16 sm:pb-10 text-center">
             <p className="display foil text-2xl mb-4">Washed ashore</p>
             <p className="text-xl italic">Our story began by the sea, and we would love for you to be there when it becomes forever.</p>
             <p className="mt-4 font-bold">Sachin &amp; Sruthy</p>
@@ -978,8 +978,8 @@ export default function WeddingCard() {
   const saveDate = () => {
     const ics = [
       "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Sachin and Sruthy//Wedding//EN", "BEGIN:VEVENT",
-      "UID:sachin-sruthy-20270118", "DTSTAMP:20261214T000000Z", "DTSTART:20270118T053000Z",
-      "DTEND:20270118T083000Z", "SUMMARY:Wedding of Sachin and Sruthy",
+      "UID:sachin-sruthy-20270118", "DTSTAMP:20261214T000000Z", "DTSTART:20270118T070000Z",
+      "DTEND:20270118T100000Z", "SUMMARY:Wedding of Sachin and Sruthy",
       `LOCATION:${VENUE.replace(/,/g, "\\,")}`, "END:VEVENT", "END:VCALENDAR",
     ].join("\r\n");
     const url = URL.createObjectURL(new Blob([ics], { type: "text/calendar" }));
@@ -1011,7 +1011,7 @@ export default function WeddingCard() {
         .foil{background:linear-gradient(100deg,#C9A25A 20%,#FFF1C9 40%,#E0BC6E 55%,#C9A25A 80%);background-size:250% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;animation:foil 6s linear infinite}
         .shore:not([data-q="2"]) .foil{animation:none;background-position:30% 0}
         @keyframes foil{to{background-position:-250% 0}}
-        .glass{position:relative;background:linear-gradient(145deg,rgba(255,255,255,.2),rgba(255,255,255,.07));border:1px solid rgba(255,255,255,.32);box-shadow:0 30px 60px -30px rgba(0,0,0,.6),inset 0 1px 0 rgba(255,255,255,.4);-webkit-backdrop-filter:blur(var(--blur)) saturate(1.3);backdrop-filter:blur(var(--blur)) saturate(1.3);transition:transform .2s;color:#fff}
+        .glass{background:linear-gradient(145deg,rgba(255,255,255,.2),rgba(255,255,255,.07));border:1px solid rgba(255,255,255,.32);box-shadow:0 30px 60px -30px rgba(0,0,0,.6),inset 0 1px 0 rgba(255,255,255,.4);-webkit-backdrop-filter:blur(var(--blur)) saturate(1.3);backdrop-filter:blur(var(--blur)) saturate(1.3);transition:transform .2s;color:#fff}
         .shore[data-q="0"] .glass{-webkit-backdrop-filter:none;backdrop-filter:none;background:linear-gradient(145deg,rgba(20,78,90,.66),rgba(10,52,64,.6))}
         .scrim{background:rgba(6,36,46,.72);-webkit-backdrop-filter:blur(calc(var(--blur)*.4));backdrop-filter:blur(calc(var(--blur)*.4))}
         .shore[data-q="0"] .scrim{-webkit-backdrop-filter:none;backdrop-filter:none;background:rgba(6,36,46,.88)}
@@ -1130,6 +1130,7 @@ export default function WeddingCard() {
 
         /* ---------- responsive ---------- */
         @media (max-height:540px) and (orientation:landscape){.hero{padding-top:5rem!important;padding-bottom:22svh!important}}
+        @media (max-height:540px){.shore .note{border-radius:24px;padding-top:1.5rem;padding-bottom:1.5rem}}
         @media (max-width:380px){.shore{font-size:1rem}}
 
         @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important;scroll-behavior:auto!important}.reveal{opacity:1;transform:none;filter:none}.draw{stroke-dashoffset:0;fill:#F7E7BE}.focus-in{opacity:1}.grain{display:none}.deco .mv{display:none}.bgimg{opacity:1}}
